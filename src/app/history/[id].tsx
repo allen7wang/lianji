@@ -10,6 +10,7 @@ import { buildTrainingProgress, workoutMilestones } from '@/lib/training-progres
 import { dateLabel, durationLabel, isWarmup, targetLabel, volumeOf } from '@/lib/types';
 import { Button, Card, Header, IconButton, Metric, Page, SectionTitle } from '@/ui/components';
 import { makeStyles, useTheme } from '@/ui/theme';
+import { PlanLoadReview } from '@/ui/plan-load-review';
 
 const recordLabels = {
   weight: { label: '单组重量', unit: 'kg' },
@@ -94,6 +95,7 @@ export default function HistoryDetail() {
       <Metric value={formatVolume(volumeOf(sets), weightUnit)} label={`容量 · ${weightUnit} × 次`} />
     </Card>
     {justSaved ? <Button label="查看训练进度" icon="stats-chart-outline" onPress={() => router.navigate('/history')} /> : null}
+    {workout.planId && <PlanLoadReview key={workout.id} workoutId={workout.id} planId={workout.planId} />}
     {canSavePlan ? <Button label="存为训练计划" icon="bookmark-outline" variant="secondary" onPress={() => router.push({ pathname: '/plan-editor', params: { workoutId: workout.id } })} /> : null}
     {comparison ? <ComparisonCard comparison={comparison} /> : null}
     {milestones.length ? <>

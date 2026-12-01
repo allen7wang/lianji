@@ -58,24 +58,20 @@ export function suggestProgression({ exercise, current, workouts, sets, planItem
   const baseline = Math.max(...last.sets.map(set => Number.isFinite(set.weight) ? set.weight : 0));
   if (!(baseline > 0)) return null;
 
-  let action: ProgressionAction;
-  let weight: number;
-  let reason: string;
-  if (met(last, exercise.id, planItems)) {
-    const step = lowerBody.has(exercise.muscle) ? (weightUnit === 'lb' ? 10 : 5) : (weightUnit === 'lb' ? 5 : 2.5);
-    action = 'increase';
-    weight = weightUnit === 'lb' ? lbToKg(Math.round((kgToLb(baseline) + step) * 2) / 2) : baseline + step;
-    reason = '上次全部完成';
-  } else if (before && !met(before, exercise.id, planItems)) {
-    action = 'deload';
-    weight = roundToIncrement(baseline * 0.9, weightUnit === 'lb' ? 5 : 2.5, weightUnit);
-    reason = '连续两次未完成';
-  } else {
-    action = 'hold';
-    weight = baseline;
-    reason = '上次有未完成组';
+  const action = met(last, exercise.id, planItems) ? 'increase' : before && !met(before, exercise.id, planItems) ? 'deload' : 'hold';
+  const reason = { increase: '上次全部完成', hold: '上次有未完成组', deload: '连续两次未完成' }[action];
+  return { exerciseId: exercise.id, action, weight: progressionWeight(action, baseline, exercise.muscle, weightUnit), baseline, reason };
+}
+
+export function progressionWeight(action: ProgressionAction, baseline: number, muscle: string, unit: WeightUnit) {
+  let weight = baseline;
+  if (action === 'increase') {
+    const step = lowerBody.has(muscle) ? (unit === 'lb' ? 10 : 5) : (unit === 'lb' ? 5 : 2.5);
+    weight = unit === 'lb' ? lbToKg(Math.round((kgToLb(baseline) + step) * 2) / 2) : baseline + step;
+  } else if (action === 'deload') {
+    weight = roundToIncrement(baseline * 0.9, unit === 'lb' ? 5 : 2.5, unit);
   }
-  return { exerciseId: exercise.id, action, weight: Math.min(MAX_WEIGHT_KG, Math.max(0, Math.round(weight * 10000) / 10000)), baseline, reason };
+  return Math.min(MAX_WEIGHT_KG, Math.max(0, Math.round(weight * 10000) / 10000));
 }
 
 export const progressionLabel: Record<ProgressionAction, string> = { increase: '建议加重', hold: '建议保持', deload: '建议减量' };

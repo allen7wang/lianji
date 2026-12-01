@@ -1224,4 +1224,69 @@ v3.native.close();
   console.log('Passed: program matching, date validation, weekly rotation, atomic rollback, repeat enrollment, edited plans, calendar adherence and backup round-trip.');
 }
 
+{
+  const { latestPlanSessions, planLoadReviews, applyPlanLoad } = loadSource(path.join(root, 'src/lib/plan-load-review.ts'));
+  const { finishActiveWorkout } = loadSource(path.join(root, 'src/lib/workout-storage.ts'));
+  const { writePreferences } = loadSource(path.join(root, 'src/lib/database.ts'));
+  const { formatWeight } = loadSource(path.join(root, 'src/lib/units.ts'));
+  const { db, native } = database();
+  await migrate(db);
+  const exerciseId = 'barbell_bench';
+  const planId = 'starter_push';
+  const items = await db.getAllAsync('SELECT * FROM plan_items WHERE planId = ?', planId);
+  const bench = items.find(item => item.exerciseId === exerciseId);
+  const exercises = await db.getAllAsync('SELECT * FROM exercises');
+  const set = { exerciseId, weight: 40, reps: 10, completed: 1 };
+  const full = [set, { ...set, weight: 45 }, set];
+  function review(latest, previous = [], unit = 'kg', targets = [bench]) {
+    return planLoadReviews(targets, latest, previous, exercises, unit);
+  }
+  assert.equal(review(full)[0].weight, 42.5);
+  assert.equal(formatWeight(review(full, [], 'lb')[0].weight, 'lb'), '93 lb');
+  assert.equal(review([set])[0].action, 'hold', 'deleted sets cannot count as reaching the full plan target');
+  assert.equal(review([{ ...set, reps: 8 }], [{ ...set, weight: 0 }])[0].action, 'hold');
+  assert.equal(review([{ ...set, reps: 8 }], [set])[0].weight, 35);
+  assert.equal(review([{ ...set, reps: 8, weight: 1.5 }], [set])[0].weight, 1.5);
+  assert.deepEqual(review([{ ...set, kind: 'warmup' }, { ...set, unit: 'seconds' }, { ...set, weight: 0 }, { ...set, completed: 0 }]), []);
+  assert.deepEqual(review(full, [], 'kg', [{ ...bench, unit: 'seconds' }]), []);
+  assert.deepEqual(review(full, [], 'kg', [bench, { ...bench, id: 'duplicate' }]), []);
+  const [row] = review([...full, { ...set, weight: 150, kind: 'warmup' }]);
+  const source = await startWorkoutFromPlan(db, planId);
+  await db.runAsync('UPDATE workout_sets SET weight = 40, completed = 1 WHERE workoutId = ? AND exerciseId = ?', source, exerciseId);
+  await finishActiveWorkout(db, source, '合成记录');
+  const untouchedSets = await db.getAllAsync('SELECT * FROM workout_sets WHERE workoutId = ?', source);
+  const active = await startWorkoutFromPlan(db, planId);
+  await db.runAsync('UPDATE workout_sets SET reps = 8 WHERE workoutId = ? AND exerciseId = ?', source, exerciseId);
+  await assert.rejects(applyPlanLoad(db, source, row), /已变化/, 'history corrections invalidate the preview');
+  await db.runAsync('UPDATE workout_sets SET reps = 10 WHERE workoutId = ? AND exerciseId = ?', source, exerciseId);
+  await db.runAsync('UPDATE plan_items SET weight = 60 WHERE id = ?', bench.id);
+  await assert.rejects(applyPlanLoad(db, source, row), /已变化/);
+  assert.equal((await db.getFirstAsync('SELECT weight FROM plan_items WHERE id = ?', bench.id)).weight, 60);
+  await db.runAsync('UPDATE plan_items SET weight = 0 WHERE id = ?', bench.id);
+  await writePreferences(db, { weightUnit: 'lb' });
+  await assert.rejects(applyPlanLoad(db, source, row), /已变化/);
+  await writePreferences(db, { weightUnit: 'kg' });
+  await applyPlanLoad(db, source, row);
+  await applyPlanLoad(db, source, row);
+  assert.deepEqual(await db.getAllAsync('SELECT * FROM workout_sets WHERE workoutId = ?', source), untouchedSets);
+  assert.ok((await db.getAllAsync('SELECT weight FROM workout_sets WHERE workoutId = ?', active)).every(s => s.weight === 0));
+  const updatedItems = await db.getAllAsync('SELECT * FROM plan_items WHERE planId = ?', planId);
+  assert.deepEqual(updatedItems.map(item => ({ ...item })),
+    items.map(item => ({ ...item, weight: item.id === bench.id ? 42.5 : item.weight })));
+  await db.runAsync('DELETE FROM workouts WHERE id = ?', active);
+  const next = await startWorkoutFromPlan(db, planId);
+  const copied = await db.getAllAsync('SELECT weight FROM workout_sets WHERE workoutId = ? AND exerciseId = ?', next, exerciseId);
+  assert.deepEqual(copied.map(s => s.weight), [42.5, 42.5, 42.5]);
+  await db.runAsync('UPDATE workout_sets SET completed = 1 WHERE workoutId = ? AND exerciseId = ?', next, exerciseId);
+  await finishActiveWorkout(db, next, '');
+  await db.runAsync('UPDATE workouts SET endedAt = ? WHERE id = ?', new Date(Date.now() + 60000).toISOString(), next);
+  const sessions = latestPlanSessions(await db.getAllAsync('SELECT * FROM workouts'), planId);
+  assert.deepEqual(sessions.map(w => w.id), [next, source]);
+  await assert.rejects(applyPlanLoad(db, source, row), /已变化/);
+  await db.runAsync('DELETE FROM plans WHERE id = ?', planId);
+  await assert.rejects(applyPlanLoad(db, next, row), /已变化/);
+  native.close();
+  console.log('Passed: plan-load review, corrected and obsolete suggestions, kg/lb, selective and idempotent updates, active/history preservation and next-workout defaults.');
+}
+
 console.log(`Passed: 34 programs / 69 days / ${media.length} demos with offline teaching / ${media.filter(demo => demo.asset).length} bundled GIF mappings; nine sports; timed intervals and rest retained; legacy schema and data preserved; atomic import, workout repeat and history edits; independent plan copies and favorite ordering; backup, training schedule, favorites and weekly goal round-trip, validation and rollback; calendar, weekly activity, personal-record and training comparison metrics; body and nutrition trends; v3 merge, snapshots, warm-up exclusion, RPE and estimated 1RM.`);

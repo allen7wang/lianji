@@ -4,6 +4,7 @@ import { exportBackup, importBackup, latestSnapshot, mergeBackup, undoLastImport
 import { insertScheduledTraining, readDeviceSettings, readFavoritePlanIds, readPreferences, readTrainingSchedule, readWeeklyGoal, removeScheduledTraining, writeDeviceSettings, writePlanFavorite, writePreferences, writeWeeklyGoal } from './database';
 import { saveHealthBodyEntry, saveHealthWorkout } from './health';
 import type { CalendarPattern } from './program-calendar';
+import { applyPlanLoad, type LoadReview } from './plan-load-review';
 import { importPlanTemplate, scheduleProgram } from './import-plan-template';
 import type { FoodTemplate } from './nutrition';
 import type { ScheduledTraining } from './training-schedule';
@@ -42,6 +43,7 @@ export type Actions = {
   scheduleProgram: (programId: string, pattern: CalendarPattern) => Promise<number>;
   addProgramTemplate: (programId: string) => Promise<number>;
   savePlan: (name: string, note: string, items: PlanDraftItem[], planId?: string) => Promise<string>;
+  applyPlanLoad: (workoutId: string, review: LoadReview) => Promise<void>;
   deletePlan: (planId: string) => Promise<void>;
   addExercise: (name: string, muscle: string, equipment: string) => Promise<string>;
 
@@ -214,6 +216,15 @@ export function DataProvider({ children }: { children: ReactNode }) {
         });
         await reloadLibrary();
         return nextId;
+      },
+      async applyPlanLoad(workoutId, review) {
+        try {
+          await applyPlanLoad(db, workoutId, review);
+        } catch (error) {
+          await Promise.all([reloadLibrary(), reloadHistory()]);
+          throw error;
+        }
+        await reloadLibrary();
       },
       async deletePlan(planId) {
         await db.runAsync('DELETE FROM plans WHERE id = ?', planId);
