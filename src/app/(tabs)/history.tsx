@@ -5,10 +5,11 @@ import { ActivityIndicator, FlatList, Pressable, Text, View } from 'react-native
 import { useLibrary, useHistory } from '@/lib/data';
 import { buildTrainingProgress, buildWeeklyTrainingActivity, localDayKey, mondayOf, type TrainingSession } from '@/lib/training-progress';
 import { formatVolume } from '@/lib/units';
+import { filterHistorySessions, historyExerciseIndex } from '@/lib/history-search';
 import { toDisplayWeight } from '@/ui/set-display';
 import { dateLabel, durationLabel } from '@/lib/types';
 import { useTrainingDate } from '@/lib/use-training-date';
-import { Card, Empty, Header, Metric, Page, SectionTitle, Segmented } from '@/ui/components';
+import { Card, Empty, Field, Header, Metric, Page, SectionTitle, Segmented } from '@/ui/components';
 import { makeStyles, useTheme, space } from '@/ui/theme';
 import { TrainingCalendar, type CalendarDay } from '@/ui/training-progress-calendar';
 import { TrainingProgressChart } from '@/ui/training-progress-chart';
@@ -62,6 +63,7 @@ export default function History() {
   const [period, setPeriod] = useState<Period>('month');
   const [anchor, setAnchor] = useState<Date>();
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
   const today = useTrainingDate();
   const focusDate = anchor ?? today;
   const currentView = requestedId ? 'exercise' : view;
@@ -98,6 +100,9 @@ export default function History() {
     if (selectedDay) return session.day === selectedDay;
     return !start || (session.day >= startKey && session.day < endKey);
   }) : [];
+  const exerciseIndex = useMemo(() => historyExerciseIndex(workoutSets, exercises), [workoutSets, exercises]);
+  const hasQuery = !!query.trim();
+  const matching = filterHistorySessions(shown, query, exerciseIndex);
   const canGoBack = !!start && sessions.length > 0 && sessions[sessions.length - 1].day < startKey;
   const canGoForward = !!start && period !== 'all' && start < periodStart(today, period);
   const dayLabel = selectedDay ? dateLabel(focusDate.toISOString()) : null;
@@ -144,11 +149,16 @@ export default function History() {
         <SectionTitle title={dayLabel ? `${dayLabel}训练记录` : '训练记录'} />
         {selectedDay ? <Pressable accessibilityRole="button" onPress={() => setSelectedDay(null)} style={styles.reset}><Text style={styles.resetLabel}>清除日期</Text></Pressable> : null}
       </View>
+      <Field value={query} onChangeText={setQuery} placeholder="搜索训练名称、笔记或已完成动作" accessibilityLabel="搜索训练记录" />
+      {hasQuery ? <View style={styles.listHeading}>
+        <Text style={styles.help}>当前日期范围内找到 {matching.length} / {shown.length} 条记录</Text>
+        <Pressable accessibilityRole="button" onPress={() => setQuery('')} style={styles.reset}><Text style={styles.resetLabel}>清除搜索</Text></Pressable>
+      </View> : <Text style={styles.help}>仅筛选当前日期范围内的记录，汇总与趋势不变。</Text>}
     </>}
   </View>;
 
   return <Page scroll={false}>
-    <FlatList key={currentView === 'exercise' ? `${currentView}-${selectedExercise?.id ?? ''}` : currentView} data={shown} keyExtractor={session => session.workout.id} contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled" ListHeaderComponent={header} ListEmptyComponent={ready && currentView === 'calendar' ? <Empty icon="calendar-outline" title={sessions.length ? dayLabel ? '当天没有训练记录' : '这个时段没有训练记录' : '还没有训练记录'} subtitle={sessions.length ? '选择其他日期或切换到全部记录。' : '保存第一次训练后，就能在这里回顾进度。'} /> : null} renderItem={({ item }) => <WorkoutRow session={item} />} />
+    <FlatList key={currentView === 'exercise' ? `${currentView}-${selectedExercise?.id ?? ''}` : currentView} data={matching} keyExtractor={session => session.workout.id} contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" ListHeaderComponent={header} ListEmptyComponent={ready && currentView === 'calendar' ? hasQuery ? <Empty icon="search-outline" title="没有找到匹配的训练" subtitle="试试其他关键词，或扩大日期范围。" action="清除搜索" onAction={() => setQuery('')} /> : <Empty icon="calendar-outline" title={sessions.length ? dayLabel ? '当天没有训练记录' : '这个时段没有训练记录' : '还没有训练记录'} subtitle={sessions.length ? '选择其他日期或切换到全部记录。' : '保存第一次训练后，就能在这里回顾进度。'} /> : null} renderItem={({ item }) => <WorkoutRow session={item} />} />
   </Page>;
 }
 

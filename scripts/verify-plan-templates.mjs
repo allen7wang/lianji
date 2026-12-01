@@ -624,6 +624,39 @@ const tied = loggedWorkout('tied', 5);
 const tiedProgress = buildTrainingProgress([earlier, tied], [...loggedSets, loggedSet(tied, 'press', 40, 8)]);
 assert.deepEqual(workoutMilestones(tied, tiedProgress.byExercise), [], 'equal scores do not create new records');
 
+// History search combines a saved workout's name, note and completed exercise names.
+const { historyExerciseIndex, filterHistorySessions } = loadSource(path.join(root, 'src/lib/history-search.ts'));
+const searchWorkouts = [
+  { ...earlier, name: '早晨训练', note: 'RPE 7' },
+  { ...current, name: 'Push Day', note: '肩部状态良好' },
+  { ...draft, name: '未保存', note: '' },
+  { ...empty, name: '空记录', note: '' },
+];
+const searchSets = [...loggedSets,
+  loggedSet(current, 'unused', 20, 8, 'reps', 0),
+  loggedSet(current, 'warmup', 10, 5, 'reps', 1),
+  loggedSet(current, 'missing-id', 0, 0, 'reps', 1),
+];
+const searchSessions = buildTrainingProgress(searchWorkouts, searchSets).sessions;
+const exerciseIndex = historyExerciseIndex(searchSets.map(set => set.exerciseId === 'warmup' ? { ...set, kind: 'warmup' } : set), [
+  { id: 'press', name: '卧推' }, { id: 'timed', name: '平板支撑' },
+  { id: 'custom-press', name: '自定义俯卧撑' }, { id: 'unused', name: '未完成动作' },
+  { id: 'warmup', name: '热身动作' },
+]);
+const findHistory = (query, scoped = searchSessions) => filterHistorySessions(scoped, query, exerciseIndex).map(session => session.workout.id);
+assert.equal(filterHistorySessions(searchSessions, ' 　', exerciseIndex), searchSessions);
+assert.deepEqual(findHistory('ＰＵＳＨ 卧推'), ['current']);
+assert.deepEqual(findHistory('rpe'), ['earlier']);
+assert.deepEqual(findHistory('肩部 良好'), ['current']);
+assert.deepEqual(findHistory('平板'), ['current', 'earlier']);
+assert.deepEqual(findHistory('自定义俯卧撑'), ['current']);
+assert.deepEqual(findHistory('热身动作'), ['current']);
+assert.deepEqual(findHistory('未完成动作'), []);
+assert.deepEqual(findHistory('未保存'), []);
+assert.deepEqual(findHistory('卧推', searchSessions.filter(session => session.day === '2026-11-01')), ['earlier']);
+assert.deepEqual(searchSessions.map(session => session.workout.id), ['empty', 'current', 'earlier']);
+assert.equal(exerciseIndex.get('current').size, 4);
+
 // The goal counts distinct local training days across Sunday/Monday and month boundaries.
 const secondMonday = loggedWorkout('second-monday', 2);
 const weeklySessions = buildTrainingProgress(
