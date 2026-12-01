@@ -156,7 +156,9 @@ export function reopenAccount() {
   if (status.pending) return;
   void (async () => {
     if (lease) await releaseAccount();
-    location.reload();
+    // The router can change its stack when the private tree is unmounted.
+    // Reopen from the authenticated home instead of retaining a stale route.
+    location.replace('/');
   })();
 }
 export async function logoutAccount() {
