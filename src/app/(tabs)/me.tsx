@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Platform, Switch, View } from 'react-native';
 import { mergeSummaryLabel, parseBackup, type BackupFile, type RestoreMode } from '@/lib/backup';
 import { useActions, useHistory, useLibrary, useWellness } from '@/lib/data';
+import { isAccountEdition } from '@/lib/identity-account';
 import { healthStoreName, isHealthAvailable, requestHealthAccess } from '@/lib/health';
 import { ensureNotificationPermission } from '@/lib/notifications';
 import { dateLabel, type DeviceSettings } from '@/lib/types';
@@ -20,6 +21,7 @@ const units = [{ value: 'kg', label: 'kg' }, { value: 'lb', label: 'lb' }] as co
 
 export default function Me() {
   const { c } = useTheme();
+  const recordScope = isAccountEdition() ? '当前账号' : '本机';
   const { ready, preferences: { weightUnit }, deviceSettings, snapshot } = useLibrary();
   const { workouts } = useHistory();
   const { bodyEntries } = useWellness();
@@ -86,7 +88,7 @@ export default function Me() {
   function restore(backup: BackupFile, mode: RestoreMode) {
     void run('恢复失败', async () => {
       const summary = await restoreBackup(backup, mode);
-      Alert.alert('导入完成', summary ? mergeSummaryLabel(summary) : '已使用备份替换本机数据。');
+      Alert.alert('导入完成', summary ? mergeSummaryLabel(summary).replace('本机', recordScope) : `已使用备份替换${recordScope}数据。`);
     });
   }
 
@@ -97,9 +99,9 @@ export default function Me() {
       const { uri } = result.assets[0];
       const backup = parseBackup(Platform.OS === 'web' ? await (await fetch(uri)).text() : await new File(uri).text());
       const { plans, workouts, body_entries, food_entries } = backup.tables;
-      Alert.alert('恢复备份', `${dateLabel(backup.exportedAt)} 导出，含 ${plans.length} 个计划、${workouts.filter(item => item.endedAt).length} 次已完成训练、${body_entries.length} 条身体和 ${food_entries.length} 条饮食记录。合并保留本机已有记录，替换会覆盖本机数据。导入前会自动保存快照。`, [
+      Alert.alert('恢复备份', `${dateLabel(backup.exportedAt)} 导出，含 ${plans.length} 个计划、${workouts.filter(item => item.endedAt).length} 次已完成训练、${body_entries.length} 条身体和 ${food_entries.length} 条饮食记录。合并保留${recordScope}已有记录，替换会覆盖${recordScope}数据。导入前会自动保存快照。`, [
         { text: '取消', style: 'cancel' },
-        { text: '替换…', style: 'destructive', onPress: () => Alert.alert('替换本机数据？', '当前训练、计划、身体和饮食数据会被备份覆盖。', [
+        { text: '替换…', style: 'destructive', onPress: () => Alert.alert(`替换${recordScope}数据？`, '当前训练、计划、身体和饮食数据会被备份覆盖。', [
           { text: '取消', style: 'cancel' },
           { text: '替换并恢复', style: 'destructive', onPress: () => restore(backup, 'replace') },
         ]) },
@@ -170,7 +172,7 @@ export default function Me() {
     </Card>
     <SectionTitle title="数据与备份" />
     <Card>
-      <Txt tone="muted">备份可在各端导入。合并时保留本机已有记录，替换前会自动保存快照。</Txt>
+      <Txt tone="muted">备份可在各端导入。合并时保留{recordScope}已有记录，替换前会自动保存快照。</Txt>
       <Button label="导出备份" icon="share-outline" variant="secondary" disabled={!ready || pending} onPress={exportFlow} />
       <Button label="从备份恢复" icon="download-outline" variant="secondary" disabled={!ready || pending} onPress={importFlow} />
       {snapshot ? <ListRow title="撤销上次导入" subtitle={`${dateLabel(snapshot.createdAt)} · ${snapshot.reason === 'merge' ? '合并' : '替换'}前的快照`} divider={false} onPress={() => {

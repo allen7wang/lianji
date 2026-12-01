@@ -258,3 +258,31 @@ iOS / Android 数据保存在各自设备的 SQLite 数据库中，Mac / Apple W
 [打开练迹网页](https://allen7wang.github.io/lianji-web/)。`main` 更新后由 `Publish GitHub Pages runtime` 自动验证、打包并同步网页运行文件；源码仓库的访问权限保持原设置。
 
 公开仓库只接收配置清单中的运行文件；个人数据、开发配置和私有仓库历史不会同步。
+
+### Identity Hub 账号版（Web）
+
+账号版发布在独立的 HTTPS 来源，通过 Identity Hub 的 OIDC 登录获得经过验证的稳定身份。
+原有 `/lianji-web/` 浏览器版与原生应用继续使用各自的本机数据库。账号版只在
+内存 SQLite 中加载服务端授权的当前账号数据，不读、写原版浏览器数据库，不把训练、
+身体或饮食记录缓存在持久浏览器存储中。
+
+- 服务端保存全部七张业务表、计划日程、收藏、每周目标、用户偏好，以及账号版导入快照。
+  使用现有备份解析器、迁移和 SQLite 外键检查验证每次提交；服务端绑定账号的签发方和稳定用户标识。
+- 同一个账号只允许一个窗口编辑。每次操作都在服务器确认编辑权与记录版本后执行，
+  并等待保存事务的唯一回执；保存失败会停用编辑并提供临时备份导出，避免静默覆盖。
+- 原版的完整 JSON 备份仍可通过显式账户归属核验导入；原生端数据不会被自动扫描或上传。
+  浏览器版不启用设备健康服务写入，其他平台保留原有行为。
+
+账号版构建与校验：
+
+```sh
+npm ci
+npm run lint
+npm run typecheck
+npm test
+TRAIL_ACCOUNT=1 npx expo export --platform web --output-dir dist-account
+node scripts/build-account-validator.mjs dist-account-validator
+```
+
+生产静态资源必须由账号服务保护，并设置 COOP/COEP 以支持 Expo SQLite 的
+同源 WASM Worker。校验器目录必须与公开静态目录分开；不可把用户备份打包到网站资源里。
