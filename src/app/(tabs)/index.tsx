@@ -125,6 +125,8 @@ export default function Today() {
       </View>
     </Card>}
 
+    {ready && !history.workouts.length && !active && !schedule.length && <Button label="按目标编排训练" variant="secondary" icon="calendar-outline" onPress={() => router.push('/program-builder')} />}
+
     {ready ? <WeeklyTrainingGoal weeks={weeks}>
       <View style={s.metrics}>
         <Metric value={String(weekCount)} unit="次" label="本周训练" />

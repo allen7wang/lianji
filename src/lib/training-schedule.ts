@@ -17,15 +17,21 @@ export function scheduleKey({ day, planId }: ScheduledTraining) {
   return `${day}/${planId}`;
 }
 
-export function completedScheduleKeys(workouts: Workout[], sets: WorkoutSet[]): Set<string> {
+export function completedScheduleWorkouts(workouts: Workout[], sets: WorkoutSet[]) {
   const completedWorkouts = new Set(sets.filter(set => set.completed).map(set => set.workoutId));
-  const keys = new Set<string>();
+  const completed = new Map<string, Workout>();
   for (const workout of workouts) {
     if (workout.planId && workout.endedAt && completedWorkouts.has(workout.id)) {
-      keys.add(scheduleKey({ day: localDayKey(new Date(workout.startedAt)), planId: workout.planId }));
+      const key = scheduleKey({ day: localDayKey(new Date(workout.startedAt)), planId: workout.planId });
+      const previous = completed.get(key);
+      if (!previous || Date.parse(workout.startedAt) > Date.parse(previous.startedAt)) completed.set(key, workout);
     }
   }
-  return keys;
+  return completed;
+}
+
+export function completedScheduleKeys(workouts: Workout[], sets: WorkoutSet[]) {
+  return new Set(completedScheduleWorkouts(workouts, sets).keys());
 }
 
 export function scheduleStatus(entry: ScheduledTraining, todayKey: string, completedKeys: ReadonlySet<string>) {

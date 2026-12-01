@@ -3,7 +3,8 @@ import { useSQLiteContext, type SQLiteDatabase } from 'expo-sqlite';
 import { exportBackup, importBackup, latestSnapshot, mergeBackup, undoLastImport, type BackupFile, type MergeSummary, type RestoreMode, type SnapshotInfo } from './backup';
 import { insertScheduledTraining, readDeviceSettings, readFavoritePlanIds, readPreferences, readTrainingSchedule, readWeeklyGoal, removeScheduledTraining, writeDeviceSettings, writePlanFavorite, writePreferences, writeWeeklyGoal } from './database';
 import { saveHealthBodyEntry, saveHealthWorkout } from './health';
-import { importPlanTemplate } from './import-plan-template';
+import type { CalendarPattern } from './program-calendar';
+import { importPlanTemplate, scheduleProgram } from './import-plan-template';
 import type { FoodTemplate } from './nutrition';
 import type { ScheduledTraining } from './training-schedule';
 import { withWriteTransaction } from './write-transaction';
@@ -38,6 +39,7 @@ export type Actions = {
   schedulePlan: (day: string, planId: string) => Promise<void>;
   unschedulePlan: (day: string, planId: string) => Promise<void>;
   setPlanFavorite: (planId: string, favorite: boolean) => Promise<void>;
+  scheduleProgram: (programId: string, pattern: CalendarPattern) => Promise<number>;
   addProgramTemplate: (programId: string) => Promise<number>;
   savePlan: (name: string, note: string, items: PlanDraftItem[], planId?: string) => Promise<string>;
   deletePlan: (planId: string) => Promise<void>;
@@ -187,6 +189,11 @@ export function DataProvider({ children }: { children: ReactNode }) {
       async schedulePlan(day, planId) { await insertScheduledTraining(db, day, planId); await reloadLibrary(); },
       async unschedulePlan(day, planId) { await removeScheduledTraining(db, day, planId); await reloadLibrary(); },
       async setPlanFavorite(planId, favorite) { await writePlanFavorite(db, planId, favorite); await reloadLibrary(); },
+      async scheduleProgram(programId, pattern) {
+        const added = await scheduleProgram(db, programId, pattern);
+        await reloadLibrary();
+        return added;
+      },
       async addProgramTemplate(programId) {
         const added = await importPlanTemplate(db, programId);
         await reloadLibrary();

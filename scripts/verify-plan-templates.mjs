@@ -1170,4 +1170,58 @@ invalidRpe.tables.workout_sets[0].rpe = 8.2;
 assert.throws(() => parseBackup(JSON.stringify(invalidRpe)), /rpe/i);
 v3.native.close();
 
+// v3.1: exact gear matches, calendar rotation and atomic plan/schedule writes.
+{
+  const { matchingPrograms, buildProgramCalendar, programAdherence } = loadSource(path.join(root, 'src/lib/program-calendar.ts'));
+  const { scheduleProgram } = loadSource(path.join(root, 'src/lib/import-plan-template.ts'));
+  const run = trainingPrograms.find(program => program.id === 'half-marathon-strength');
+  assert.deepEqual(matchingPrograms('专项力量', '徒手', '半马'), []);
+  assert.deepEqual(matchingPrograms('专项力量', '健身房', '半马').map(p => p.id), [run.id]);
+  assert.deepEqual(matchingPrograms('入门力量', '徒手', '全部项目').map(p => p.id), ['home-bodyweight']);
+  assert.deepEqual(matchingPrograms('入门力量', '哑铃和自重', '全部项目').map(p => p.id), ['home-dumbbell', 'home-bodyweight']);
+  // Local Wednesday start; three selected weekdays keep rotating A/B across the week boundary.
+  const startDay = '2030-12-25';
+  const pattern = { startDay, weeks: 2, weekdays: [1, 3, 6] };
+  const slots = buildProgramCalendar(run, pattern, startDay);
+  assert.deepEqual(slots.map(s => s.day), ['2030-12-25','2030-12-28','2030-12-30','2031-01-01','2031-01-04','2031-01-06']);
+  assert.deepEqual(slots.map(s => s.planId), slots.map((_, i) => templatePlanId(run.id, run.days[i % 2].id)));
+  for (const bad of [{ weeks: 0 }, { weeks: 9 }, { weekdays: [] }, { weekdays: [7] }, { startDay: '2030-12-24' }, { startDay: '2031-02-29' }]) {
+    assert.throws(() => buildProgramCalendar(run, { ...pattern, ...bad }, startDay));
+  }
+
+  const calendar = database();
+  await migrate(calendar.db);
+  // Use a moving future start in storage tests to remain reproducible after 2030.
+  const future = new Date();
+  future.setDate(future.getDate() + 7);
+  const futurePattern = { ...pattern, startDay: localDayKey(future) };
+  const expected = buildProgramCalendar(run, futurePattern, futurePattern.startDay);
+  calendar.native.exec(`CREATE TRIGGER reject_second_slot BEFORE INSERT ON training_schedule WHEN NEW.day = '${expected[1].day}'
+    BEGIN SELECT RAISE(ABORT, 'simulated failure'); END`);
+  await assert.rejects(scheduleProgram(calendar.db, run.id, futurePattern), /simulated failure/);
+  assert.equal((await readTrainingSchedule(calendar.db)).length, 0);
+  assert.equal(calendar.native.prepare('SELECT count(*) AS n FROM plans WHERE id = ?').get(expected[0].planId).n, 0);
+  calendar.native.exec('DROP TRIGGER reject_second_slot');
+  await importPlanTemplate(calendar.db, run.id);
+  await calendar.db.runAsync('UPDATE plans SET name = ? WHERE id = ?', '自定训练日', expected[0].planId);
+  await insertScheduledTraining(calendar.db, expected[0].day, 'starter_push');
+  await insertScheduledTraining(calendar.db, expected[0].day, expected[0].planId);
+  assert.equal(await scheduleProgram(calendar.db, run.id, futurePattern), 5);
+  assert.equal(await scheduleProgram(calendar.db, run.id, futurePattern), 0);
+  assert.equal((await readTrainingSchedule(calendar.db)).length, 7);
+  assert.equal((await calendar.db.getFirstAsync('SELECT name FROM plans WHERE id = ?', expected[0].planId)).name, '自定训练日');
+  const [progress] = programAdherence(await readTrainingSchedule(calendar.db), new Set([expected[0].day + '/' + expected[0].planId]), expected[2].day);
+  assert.equal(progress.total, 6);
+  assert.equal(progress.done, 1);
+  assert.equal(progress.missed, 1);
+  assert.deepEqual({ ...progress.next }, expected[2]);
+  const restoredCalendar = database();
+  await migrate(restoredCalendar.db);
+  await importBackup(restoredCalendar.db, parseBackup(JSON.stringify(await exportBackup(calendar.db))));
+  assert.deepEqual(await readTrainingSchedule(restoredCalendar.db), await readTrainingSchedule(calendar.db));
+  restoredCalendar.native.close();
+  calendar.native.close();
+  console.log('Passed: program matching, date validation, weekly rotation, atomic rollback, repeat enrollment, edited plans, calendar adherence and backup round-trip.');
+}
+
 console.log(`Passed: 34 programs / 69 days / ${media.length} demos with offline teaching / ${media.filter(demo => demo.asset).length} bundled GIF mappings; nine sports; timed intervals and rest retained; legacy schema and data preserved; atomic import, workout repeat and history edits; independent plan copies and favorite ordering; backup, training schedule, favorites and weekly goal round-trip, validation and rollback; calendar, weekly activity, personal-record and training comparison metrics; body and nutrition trends; v3 merge, snapshots, warm-up exclusion, RPE and estimated 1RM.`);

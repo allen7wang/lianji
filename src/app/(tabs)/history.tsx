@@ -9,7 +9,7 @@ import { filterHistorySessions, historyExerciseIndex } from '@/lib/history-searc
 import { toDisplayWeight } from '@/ui/set-display';
 import { dateLabel, durationLabel } from '@/lib/types';
 import { useTrainingDate } from '@/lib/use-training-date';
-import { Card, Empty, Field, Header, Metric, Page, SectionTitle, Segmented } from '@/ui/components';
+import { Button, Card, Empty, Field, Header, Metric, Page, SectionTitle, Segmented } from '@/ui/components';
 import { makeStyles, useTheme, space } from '@/ui/theme';
 import { TrainingCalendar, type CalendarDay } from '@/ui/training-progress-calendar';
 import { TrainingProgressChart } from '@/ui/training-progress-chart';
@@ -117,7 +117,7 @@ export default function History() {
   }
 
   const header = <View style={styles.header}>
-    <Header eyebrow="YOUR PROGRESS" title="训练进度" />
+    <Header eyebrow="YOUR PROGRESS" title="训练进度" right={<Button label="计划执行" size="sm" variant="secondary" onPress={() => router.push('/program-progress')} />} />
     <Segmented options={views} value={currentView} onChange={changeView} />
     {!ready ? <View style={styles.loading}><ActivityIndicator color={c.accent} /><Text style={styles.help}>正在加载训练记录</Text></View> : currentView === 'exercise' ? <ExerciseProgressView selected={selectedExercise} options={exerciseOptions} progressByExercise={byExercise} onOpenWorkout={openWorkout} onSelect={id => {
       setView('exercise');
