@@ -590,6 +590,46 @@ const empty = loggedWorkout('empty', 4);
 const loggedSet = (workout, exerciseId, weight, reps, unit, completed = 1) => ({
   workoutId: workout.id, exerciseId, weight, reps, unit, completed,
 });
+{
+  const { buildMuscleReview } = loadSource(path.join(root, 'src/lib/weekly-muscle-review.ts'));
+  const today = new Date('2027-01-05T12:00:00'); // Tuesday, comparing just two local calendar days.
+  const session = (id, date) => ({ id, name: id, startedAt: date + 'T23:45:00', endedAt: new Date(new Date(date + 'T23:45:00').getTime() + 1800000).toISOString() });
+  const monday = session('late', '2027-01-04');
+  const another = session('second', '2027-01-04');
+  const lastTuesday = session('old', '2026-12-29');
+  const lastWednesday = session('later-in-old-week', '2026-12-30');
+  const nextDay = session('future', '2027-01-06');
+  const active = { ...monday, id: 'active', endedAt: null };
+  const workouts = [monday, another, lastTuesday, lastWednesday, active, nextDay];
+  const exercises = [{ id: 'bench', name: '同名动作', muscle: '胸' }, { id: 'custom', name: '同名动作', muscle: '核心' }];
+  const sets = [
+    loggedSet(monday, 'bench', 40, 10), loggedSet(another, 'bench', 0, 8),
+    loggedSet(monday, 'custom', 50, 25, 'seconds'), loggedSet(monday, 'custom', 0, 6),
+    loggedSet(lastTuesday, 'bench', 35, 8), loggedSet(lastTuesday, 'missing', 0, 5),
+    loggedSet(lastWednesday, 'bench', 80, 5), loggedSet(nextDay, 'bench', 70, 8),
+    { ...loggedSet(monday, 'bench', 80, 5), kind: 'warmup' }, loggedSet(active, 'bench', 90, 12),
+    loggedSet(monday, 'bench', 60, 5, 'reps', 0), loggedSet(monday, 'bench', 60, 0),
+  ];
+  const { sessions } = buildTrainingProgress(workouts, sets);
+  const report = buildMuscleReview(sessions, sets, exercises, today, today);
+  assert.deepEqual([report.start, report.end, report.previousStart, report.previousEnd], ['2027-01-04', '2027-01-05', '2026-12-28', '2026-12-29']);
+  assert.deepEqual(report.counts, { current: 4, previous: 2 });
+  const chest = report.rows.find(row => row.muscle === '胸');
+  assert.equal(chest.current.sources.size, 2, 'same-day sessions retain separate links');
+  assert.equal(chest.previous.count, 1);
+  assert.deepEqual(chest.current.sources.get('late').exercises.get('bench'), { name: '同名动作', sets: 1, reps: 10, volume: 400, seconds: 0 });
+  const core = report.rows.find(row => row.muscle === '核心');
+  assert.deepEqual(core.current.sources.get('late').exercises.get('custom'), { name: '同名动作', sets: 2, reps: 6, volume: 0, seconds: 25 });
+  assert.equal(report.rows.find(row => row.muscle === '未分类').previous.count, 1);
+  const older = buildMuscleReview(sessions, sets, exercises, new Date('2026-12-29T12:00:00'), today);
+  assert.deepEqual([older.start, older.end, older.hasEarlier, older.counts.current], ['2026-12-28', '2027-01-03', false, 3]);
+  const afterEdit = sets.filter(s => s.workoutId !== monday.id);
+  assert.equal(buildMuscleReview(sessions, afterEdit, exercises, today, today).counts.current, 1);
+  assert.deepEqual(buildMuscleReview([], [], exercises, today, today).rows, []);
+  const dst = buildMuscleReview([], [], [], new Date(2026, 2, 9), new Date(2026, 2, 11));
+  assert.deepEqual([dst.start, dst.end, dst.previousStart, dst.previousEnd], ['2026-03-09', '2026-03-11', '2026-03-02', '2026-03-04']);
+  console.log('Passed: weekly muscle comparison, partial and cross-year weeks, source sessions, mixed units, warm-up and unfinished exclusions, custom exercises and changed history.');
+}
 const loggedSets = [
   loggedSet(earlier, 'press', 40, 8),
   loggedSet(earlier, 'timed', 15, 30, 'seconds'),

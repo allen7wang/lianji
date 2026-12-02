@@ -50,6 +50,10 @@ export function mondayOf(date: Date) {
   return monday;
 }
 
+export function plusDays(date: Date, days: number) {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days, 12);
+}
+
 export type WeeklyTrainingActivity = {
   start: Date;
   count: number;

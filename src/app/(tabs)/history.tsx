@@ -3,7 +3,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, Text, View } from 'react-native';
 import { useLibrary, useHistory } from '@/lib/data';
-import { buildTrainingProgress, buildWeeklyTrainingActivity, localDayKey, mondayOf, type TrainingSession } from '@/lib/training-progress';
+import { buildTrainingProgress, buildWeeklyTrainingActivity, localDayKey, mondayOf, plusDays, type TrainingSession } from '@/lib/training-progress';
 import { formatVolume } from '@/lib/units';
 import { filterHistorySessions, historyExerciseIndex } from '@/lib/history-search';
 import { toDisplayWeight } from '@/ui/set-display';
@@ -15,16 +15,13 @@ import { TrainingCalendar, type CalendarDay } from '@/ui/training-progress-calen
 import { TrainingProgressChart } from '@/ui/training-progress-chart';
 import { ExerciseProgressView } from '@/ui/training-progress-exercise';
 import { WeeklyTrainingGoal } from '@/ui/weekly-training-goal';
+import { WeeklyMuscleReview } from '@/ui/weekly-muscle-review';
 
-type ProgressView = 'calendar' | 'exercise';
+type ProgressView = 'calendar' | 'exercise' | 'muscle';
 type Period = 'week' | 'month' | 'all';
-const views = [{ value: 'calendar', label: '训练日历' }, { value: 'exercise', label: '动作进步' }] as const;
+const views = [{ value: 'calendar', label: '训练日历' }, { value: 'exercise', label: '动作进步' }, { value: 'muscle', label: '部位周报' }] as const;
 const periods = [{ value: 'week', label: '周' }, { value: 'month', label: '月' }, { value: 'all', label: '全部' }] as const;
 
-
-function plusDays(date: Date, days: number) {
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days, 12);
-}
 
 function periodStart(date: Date, period: Exclude<Period, 'all'>) {
   return period === 'week' ? mondayOf(date) : new Date(date.getFullYear(), date.getMonth(), 1, 12);
@@ -123,7 +120,7 @@ export default function History() {
       setView('exercise');
       setExerciseId(id);
       if (requestedId) router.setParams({ exerciseId: undefined });
-    }} /> : <>
+    }} /> : currentView === 'muscle' ? <WeeklyMuscleReview sessions={sessions} sets={workoutSets} exercises={exercises} today={today} unit={weightUnit} onOpenWorkout={openWorkout} /> : <>
       <WeeklyTrainingGoal weeks={weeks} showRecent />
       <Segmented options={periods} value={period} onChange={next => {
         if (next === period) return;
