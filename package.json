@@ -1,8 +1,9 @@
 {
   "name": "lianji",
-  "version": "3.3.0",
+  "version": "3.4.0",
   "main": "expo-router/entry",
   "dependencies": {
+    "@expo/metro-runtime": "~57.0.16",
     "@expo/vector-icons": "^15.0.2",
     "@kingstinct/react-native-healthkit": "^16.2.0",
     "expo": "~57.0.25",

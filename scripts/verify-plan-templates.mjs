@@ -591,6 +591,33 @@ const loggedSet = (workout, exerciseId, weight, reps, unit, completed = 1) => ({
   workoutId: workout.id, exerciseId, weight, reps, unit, completed,
 });
 {
+  const { buildWorkoutCard } = loadSource(path.join(root, 'src/lib/workout-card.ts'));
+  const session = { ...loggedWorkout('card', 2), name: '合成私人名称', note: '合成私人笔记' };
+  const catalog = Array.from({ length: 7 }, (_, i) => ({ id: String(i), name: `合成动作${i}` }));
+  const working = catalog.map((exercise, i) => ({ ...loggedSet(session, exercise.id, i === 0 ? 40 : 0, 10), sortOrder: i, setNumber: 1 }));
+  const timed = { ...loggedSet(session, '1', 100, 45, 'seconds'), sortOrder: 1, setNumber: 2 };
+  const excluded = [{ ...working[0], kind: 'warmup' }, { ...working[0], completed: 0 }, { ...working[0], workoutId: 'other' }];
+  const sets = [timed, ...excluded, ...working.slice().reverse()];
+  const basic = { showName: false, showExercises: false };
+  const compact = buildWorkoutCard(session, sets, catalog, 'kg', basic);
+  assert.deepEqual(compact, { title: '训练回顾', day: '2026-11-02', duration: '30 分钟', workingSets: 8, volume: '400 kg × 次',
+    timedSeconds: 45, exerciseCount: 7, rows: [], omitted: 0 });
+  assert.ok(!JSON.stringify(compact).includes('合成'));
+  const withRows = buildWorkoutCard(session, sets, catalog, 'lb', { ...basic, showExercises: true });
+  assert.equal(withRows.volume, '882 lb × 次');
+  assert.equal(withRows.title, '训练回顾');
+  assert.deepEqual(withRows.rows.map(r => r.name), catalog.slice(0, 5).map(e => e.name));
+  assert.deepEqual(withRows.rows[1], { name: '合成动作1', sets: 2, reps: 10, seconds: 45 });
+  assert.equal(withRows.omitted, 2);
+  const named = buildWorkoutCard(session, [working[0]], [], 'kg', { showName: true, showExercises: true });
+  assert.equal(named.title, session.name);
+  assert.equal(named.rows[0].name, '未知动作');
+  assert.ok(!JSON.stringify(named).includes(session.note));
+  assert.equal(buildWorkoutCard(session, excluded, catalog, 'kg', basic), null);
+  assert.equal(buildWorkoutCard({ ...session, endedAt: null }, sets, catalog, 'kg', basic), null);
+  console.log('Passed: workout card privacy options, duration across midnight, working-set metrics, kg/lb, timed and legacy sets, ordered exercise summary and missing exercises.');
+}
+{
   const { buildMuscleReview } = loadSource(path.join(root, 'src/lib/weekly-muscle-review.ts'));
   const today = new Date('2027-01-05T12:00:00'); // Tuesday, comparing just two local calendar days.
   const session = (id, date) => ({ id, name: id, startedAt: date + 'T23:45:00', endedAt: new Date(new Date(date + 'T23:45:00').getTime() + 1800000).toISOString() });

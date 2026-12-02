@@ -96,7 +96,10 @@ export default function HistoryDetail() {
     </Card>
     {justSaved ? <Button label="查看训练进度" icon="stats-chart-outline" onPress={() => router.navigate('/history')} /> : null}
     {workout.planId && <PlanLoadReview key={workout.id} workoutId={workout.id} planId={workout.planId} />}
-    {canSavePlan ? <Button label="存为训练计划" icon="bookmark-outline" variant="secondary" onPress={() => router.push({ pathname: '/plan-editor', params: { workoutId: workout.id } })} /> : null}
+    {canSavePlan ? <>
+      <Button label="生成训练卡" icon="image-outline" variant="secondary" onPress={() => router.push({ pathname: '/workout-card', params: { id: workout.id } })} />
+      <Button label="存为训练计划" icon="bookmark-outline" variant="secondary" onPress={() => router.push({ pathname: '/plan-editor', params: { workoutId: workout.id } })} />
+    </> : null}
     {comparison ? <ComparisonCard comparison={comparison} /> : null}
     {milestones.length ? <>
       <SectionTitle title="本次里程碑" />
