@@ -27,15 +27,19 @@ export const programCategories = ['全部', ...new Set(trainingPrograms.map(prog
 export const programSports = ['全部项目', ...new Set(trainingPrograms.flatMap(program => program.sport ? [program.sport] : []))];
 export const templatePlanId = (programId: string, dayId: string) => `template:${programId}:${dayId}`;
 
+export function templateDayItems(day: ProgramDay, exercises: Exercise[]) {
+  return day.exercises.map(item => {
+    const exercise = exercises.find(entry => !entry.isCustom && entry.name === item.name);
+    if (!exercise) throw new Error(`动作库缺少“${item.name}”，请检查本地动作库。`);
+    return { exerciseId: exercise.id, sets: item.sets, reps: item.reps, weight: 0, unit: item.unit ?? defaultUnit(exercise), restSeconds: item.restSeconds ?? 90 } satisfies PlanDraftItem;
+  });
+}
+
 export function templateDrafts(program: TrainingProgram, exercises: Exercise[]) {
   return program.days.map(day => ({
     id: templatePlanId(program.id, day.id),
     name: `${program.name} · ${day.name}`,
     note: `${day.focus}。${program.frequency} ${program.guidance.join(' ')}${program.category === '呼吸训练' ? '' : ' 单侧动作按每侧记录。重量请按实际填写。'}`,
-    items: day.exercises.map(item => {
-      const exercise = exercises.find(entry => !entry.isCustom && entry.name === item.name);
-      if (!exercise) throw new Error(`动作库缺少“${item.name}”，未添加这套计划。`);
-      return { exerciseId: exercise.id, sets: item.sets, reps: item.reps, weight: 0, unit: item.unit ?? defaultUnit(exercise), restSeconds: item.restSeconds ?? 90 } satisfies PlanDraftItem;
-    }),
+    items: templateDayItems(day, exercises),
   }));
 }

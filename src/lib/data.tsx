@@ -9,7 +9,7 @@ import { importPlanTemplate, scheduleProgram } from './import-plan-template';
 import type { FoodTemplate } from './nutrition';
 import type { ScheduledTraining } from './training-schedule';
 import { withWriteTransaction } from './write-transaction';
-import { addWorkoutExercise, appendWorkoutSet, applyWorkoutWeight, deleteWorkoutSet, editFinishedWorkout, finishActiveWorkout, moveWorkoutExercise, repeatWorkoutFromHistory, replaceWorkoutExercise, reusePreviousWorkoutSet, setWorkoutSetKind, startWorkoutFromPlan, updateWorkoutSet, type FinishedWorkoutEdit, type SetPatch } from './workout-storage';
+import { addWorkoutExercise, appendWorkoutSet, applyWorkoutWeight, deleteWorkoutSet, editFinishedWorkout, finishActiveWorkout, moveWorkoutExercise, repeatWorkoutFromHistory, replaceWorkoutExercise, reusePreviousWorkoutSet, setWorkoutSetKind, startSingleSession, startWorkoutFromPlan, updateWorkoutSet, type FinishedWorkoutEdit, type SetPatch } from './workout-storage';
 import { defaultDeviceSettings, defaultPreferences, id, volumeOf, type BodyEntry, type DeviceSettings, type Exercise, type FoodEntry, type Plan, type PlanDraftItem, type PlanItem, type Preferences, type SetKind, type Workout, type WorkoutSet } from './types';
 
 export type LibraryState = {
@@ -48,6 +48,7 @@ export type Actions = {
   addExercise: (name: string, muscle: string, equipment: string) => Promise<string>;
 
   startWorkout: (planId?: string) => Promise<string>;
+  startSingleSession: (programId: string, dayId: string) => Promise<void>;
   repeatWorkout: (workoutId: string) => Promise<string | null>;
   discardWorkout: (workoutId: string) => Promise<void>;
   addWorkoutExercise: (workoutId: string, exerciseId: string) => Promise<void>;
@@ -238,6 +239,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       },
 
       startWorkout: planId => activeWrite('正在开始训练…', () => startWorkoutFromPlan(db, planId)),
+      startSingleSession: (programId, dayId) => activeWrite('正在开始试练…', () => startSingleSession(db, programId, dayId)),
       repeatWorkout: workoutId => activeWrite('正在准备训练…', () => repeatWorkoutFromHistory(db, workoutId)),
       discardWorkout: workoutId => activeWrite('正在放弃训练…', async () => {
         await db.runAsync('DELETE FROM workouts WHERE id = ? AND endedAt IS NULL', workoutId);

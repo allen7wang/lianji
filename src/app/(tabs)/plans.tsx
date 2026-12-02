@@ -73,6 +73,7 @@ export default function Plans() {
       <IconButton icon="add" label="创建计划" onPress={() => router.push('/plan-editor')} />
     </View>} />
     <Button label="按目标编排训练" icon="calendar-outline" variant="secondary" onPress={() => router.push('/program-builder')} />
+    <Button label="挑选单次训练" icon="play-outline" variant="secondary" onPress={() => router.push({ pathname: '/program-builder', params: { mode: 'single' } })} />
     <View style={{ flexDirection: 'row', gap: 10 }}><Badge label={`我的计划 ${plans.length}`} active={tab === 'my'} onPress={() => setTab('my')} /><Badge label={`计划模板 · ${trainingPrograms.length} 套`} active={tab === 'templates'} onPress={() => setTab('templates')} /></View>
     <Text style={styles.intro}>{tab === 'my' ? '按自己的节奏安排动作与组数，也可以从模板添加整套计划。' : '按场景挑选计划，查看器材、频率和动作，再添加到我的计划。'}</Text>
     {tab === 'my' ? <>

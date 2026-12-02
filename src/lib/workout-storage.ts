@@ -2,6 +2,7 @@ import { withWriteTransaction } from './write-transaction';
 import type { SQLiteDatabase } from 'expo-sqlite';
 import { findPreviousSetMatches } from './training-comparison';
 import { defaultSetTarget } from './training-target';
+import { templateDayItems, trainingPrograms } from './plan-templates';
 import { id, isRpe, isWarmup, type Exercise, type Plan, type PlanItem, type SetKind, type Workout, type WorkoutSet } from './types';
 
 export type FinishedWorkoutEdit = {
@@ -53,6 +54,24 @@ export async function startWorkoutFromPlan(db: SQLiteDatabase, planId?: string) 
     }
   });
   return workoutId;
+}
+
+export async function startSingleSession(db: SQLiteDatabase, programId: string, dayId: string) {
+  const program = trainingPrograms.find(item => item.id === programId);
+  const day = program?.days.find(item => item.id === dayId);
+  if (!program || !day) throw new Error('没有找到这个模板训练日。');
+  await withWriteTransaction(db, async transaction => {
+    if (await transaction.getFirstAsync('SELECT id FROM workouts WHERE endedAt IS NULL LIMIT 1')) {
+      throw new Error('已有进行中的训练，请先继续或结束它。');
+    }
+    const items = templateDayItems(day, await transaction.getAllAsync<Exercise>('SELECT * FROM exercises'));
+    const workoutId = await createWorkout(transaction, null, `${program.name} · ${day.name}`, '');
+    for (const [sortOrder, item] of items.entries()) {
+      for (let number = 1; number <= item.sets; number++) {
+        await createWorkoutSet(transaction, workoutId, { ...item, sortOrder }, number);
+      }
+    }
+  });
 }
 
 export async function repeatWorkoutFromHistory(db: SQLiteDatabase, sourceId: string): Promise<string | null> {

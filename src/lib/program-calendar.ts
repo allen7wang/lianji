@@ -26,6 +26,12 @@ export function matchingPrograms(goal: ProgramGoal, gear: ProgramGear, sport: st
 
 export type CalendarPattern = { startDay: string; weeks: number; weekdays: number[] };
 
+export function matchingSessionDays(programs: TrainingProgram[], maxSets: number) {
+  return programs.flatMap(program => program.days.map(day => ({
+    program, day, sets: day.exercises.reduce((total, item) => total + item.sets, 0),
+  }))).filter(option => option.sets <= maxSets).sort((a, b) => a.sets - b.sets);
+}
+
 export function buildProgramCalendar(program: TrainingProgram, pattern: CalendarPattern, today: string): ScheduledTraining[] {
   const { startDay, weeks, weekdays } = pattern;
   const start = parseScheduleDay(startDay);

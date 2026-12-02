@@ -74,6 +74,7 @@ export default function Today() {
   const nutrition = useMemo(() => dayTotals(foodEntries, now), [foodEntries, now]);
   const calorieProgress = goalProgress(nutrition.calories, preferences.calorieGoal);
   const lastWorkout = history.workouts[0];
+  const firstWorkout = ready && !lastWorkout;
 
   const planSummary = (plan: Plan) => {
     const items = planItems.filter(item => item.planId === plan.id);
@@ -118,10 +119,15 @@ export default function Today() {
     </Card> : <Card variant="signal" style={s.hero}>
       <Txt variant="overline" tone="onAccent">Ready</Txt>
       <Txt variant="title1" tone="onAccent">把今天练成{'\n'}更强的一天</Txt>
-      <Txt variant="body" tone="onAccent" style={s.heroCopy}>从计划开始，或自由记录每一组重量、次数和感受。</Txt>
+      <Txt variant="body" tone="onAccent" style={s.heroCopy}>{firstWorkout ? '按目标、器械和组数挑一天试练，或自由记录今天的动作。' : '从计划开始，或自由记录每一组重量、次数和感受。'}</Txt>
       <View style={s.heroActions}>
-        <Button label="自由训练" icon="flash" variant="inverse" loading={starting || !!pending} onPress={() => begin()} style={{ flex: 1 }} />
-        <Button label="选择计划" variant="onSignal" onPress={() => router.navigate('/plans')} style={s.heroPlain} />
+        {firstWorkout ? <>
+          <Button label="挑选单次训练" icon="play" variant="inverse" onPress={() => router.push({ pathname: '/program-builder', params: { mode: 'single' } })} style={{ flex: 1 }} />
+          <Button label="自由训练" variant="onSignal" loading={starting || !!pending} onPress={() => begin()} style={s.heroPlain} />
+        </> : <>
+          <Button label="自由训练" icon="flash" variant="inverse" loading={starting || !!pending} onPress={() => begin()} style={{ flex: 1 }} />
+          <Button label="选择计划" variant="onSignal" onPress={() => router.navigate('/plans')} style={s.heroPlain} />
+        </>}
       </View>
     </Card>}
 

@@ -1,41 +1,58 @@
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useRef, useState } from 'react';
 import { View } from 'react-native';
 import { useActions, useLibrary } from '@/lib/data';
-import { buildProgramCalendar, gearOptions, matchingPrograms, programGoals, type ProgramGear, type ProgramGoal } from '@/lib/program-calendar';
+import { buildProgramCalendar, gearOptions, matchingPrograms, matchingSessionDays, programGoals, type ProgramGear, type ProgramGoal } from '@/lib/program-calendar';
 import { programSports, templatePlanId, type TrainingProgram } from '@/lib/plan-templates';
 import { localDayKey } from '@/lib/training-progress';
 import { scheduleKey, type ScheduledTraining } from '@/lib/training-schedule';
 import { useTrainingDate } from '@/lib/use-training-date';
-import { Badge, Button, Card, Empty, Field, Header, Page, SectionTitle, Txt } from '@/ui/components';
+import { Badge, Button, Card, Empty, Field, Header, ListRow, Page, SectionTitle, Txt } from '@/ui/components';
+import { SingleSessionPreview } from '@/ui/single-session-preview';
 
 const chips = { flexDirection: 'row', flexWrap: 'wrap', gap: 8 } as const;
 const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 const back = () => router.canGoBack() ? router.back() : router.replace('/plans');
 
 export default function ProgramBuilder() {
+  const single = useLocalSearchParams<{ mode?: string }>().mode === 'single';
   const [goal, setGoal] = useState<ProgramGoal>('入门力量');
   const [gear, setGear] = useState<ProgramGear>('徒手');
   const [sport, setSport] = useState('全部项目');
   const [selected, setSelected] = useState<TrainingProgram | null>(null);
+  const [maxSets, setMaxSets] = useState(Infinity);
+  const [trial, setTrial] = useState<ReturnType<typeof matchingSessionDays>[number] | null>(null);
   const options = matchingPrograms(goal, gear, sport);
+  const days = single ? matchingSessionDays(options, maxSets) : [];
+  if (single && trial) return <SingleSessionPreview {...trial} onBack={() => setTrial(null)} />;
   if (selected) return <CalendarEditor program={selected} onBack={() => setSelected(null)} />;
   return <Page>
-    <Header title="选择适合的模板" onBack={back} />
+    <Header title={single ? '挑选单次训练' : '选择适合的模板'} onBack={back} />
     <SectionTitle title="训练目标" />
     <View style={chips}>{programGoals.map(value => <Badge key={value} label={value} active={goal === value} onPress={() => setGoal(value)} />)}</View>
     {goal === '专项力量' && <View style={chips}>{programSports.map(value => <Badge key={value} label={value} active={sport === value} onPress={() => setSport(value)} />)}</View>}
     <SectionTitle title="可用器械" />
     <View style={chips}>{gearOptions.map(value => <Badge key={value} label={value} active={gear === value} onPress={() => setGear(value)} />)}</View>
-    <SectionTitle title={`匹配的模板 · ${options.length}`} />
-    {options.map(program => <Card key={program.id} style={{ gap: 10 }}>
-      <Txt variant="title3">{program.name}</Txt>
-      <Txt>{program.description}</Txt>
-      <Txt variant="caption" tone="muted">{program.level} · {program.equipment.join(' / ')}</Txt>
-      <Txt variant="caption" tone="muted">{program.frequency}</Txt>
-      <Button label={`编排${program.name}`} variant="secondary" onPress={() => setSelected(program)} />
-    </Card>)}
-    {!options.length && <Empty icon="barbell-outline" title="当前组合没有匹配模板" subtitle="可以更换训练目标，或选择实际可用的器械。" />}
+    {single ? <>
+      <SectionTitle title="本次组数上限" />
+      <View style={chips}>{[8, 12, Infinity].map(value => <Badge key={value} label={Number.isFinite(value) ? `${value} 组` : '不限'} active={maxSets === value} onPress={() => setMaxSets(value)} />)}</View>
+      <SectionTitle title={`可选训练日 · ${days.length}`} caption="按总组数从少到多排列" />
+      {days.length ? <Card>
+        {days.map(({ program, day, sets }, index) => <ListRow key={templatePlanId(program.id, day.id)} title={`${program.name} · ${day.name}`}
+          subtitle={`${sets} 组 · ${day.exercises.length} 个动作 · ${day.focus}`} divider={index < days.length - 1}
+          onPress={() => setTrial({ program, day, sets })} />)}
+      </Card> : <Empty icon="barbell-outline" title="没有符合条件的训练日" subtitle="可以提高组数上限，或更换目标和可用器械。" />}
+    </> : <>
+      <SectionTitle title={`匹配的模板 · ${options.length}`} />
+      {options.map(program => <Card key={program.id} style={{ gap: 10 }}>
+        <Txt variant="title3">{program.name}</Txt>
+        <Txt>{program.description}</Txt>
+        <Txt variant="caption" tone="muted">{program.level} · {program.equipment.join(' / ')}</Txt>
+        <Txt variant="caption" tone="muted">{program.frequency}</Txt>
+        <Button label={`编排${program.name}`} variant="secondary" onPress={() => setSelected(program)} />
+      </Card>)}
+      {!options.length && <Empty icon="barbell-outline" title="当前组合没有匹配模板" subtitle="可以更换训练目标，或选择实际可用的器械。" />}
+    </>}
   </Page>;
 }
 

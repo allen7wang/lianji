@@ -1237,6 +1237,44 @@ invalidRpe.tables.workout_sets[0].rpe = 8.2;
 assert.throws(() => parseBackup(JSON.stringify(invalidRpe)), /rpe/i);
 v3.native.close();
 
+// Single-day trials use the existing template catalog without enrolling in a program.
+{
+  const { matchingPrograms, matchingSessionDays } = loadSource(path.join(root, 'src/lib/program-calendar.ts'));
+  const { startSingleSession } = loadSource(path.join(root, 'src/lib/workout-storage.ts'));
+  const home = matchingPrograms('入门力量', '徒手', '全部项目');
+  assert.deepEqual(matchingSessionDays(home, 8), []);
+  const days = matchingSessionDays(home, 12);
+  assert.deepEqual(days.map(({ day, sets }) => [day.id, sets]), [['b', 10], ['a', 12]]);
+  assert.deepEqual(matchingSessionDays(home, 10).map(({ day }) => day.id), ['b']);
+  const { db, native } = database();
+  await migrate(db);
+  const plansBefore = await db.getAllAsync('SELECT * FROM plans ORDER BY id');
+  await assert.rejects(startSingleSession(db, home[0].id, 'missing-day'), /没有找到/);
+  native.exec("CREATE TRIGGER reject_partial_trial BEFORE INSERT ON workout_sets WHEN NEW.sortOrder = 1 BEGIN SELECT RAISE(ABORT, 'test rollback'); END");
+  await assert.rejects(startSingleSession(db, home[0].id, 'b'), /test rollback/);
+  assert.equal(native.prepare('SELECT COUNT(*) AS n FROM workouts').get().n, 0);
+  assert.equal(native.prepare('SELECT COUNT(*) AS n FROM workout_sets').get().n, 0);
+  native.exec('DROP TRIGGER reject_partial_trial');
+  await startSingleSession(db, home[0].id, 'b');
+  const workout = native.prepare('SELECT * FROM workouts').get();
+  assert.equal(workout.planId, null);
+  assert.equal(workout.name, '居家徒手 · 徒手 B');
+  const actual = native.prepare('SELECT e.name, s.* FROM workout_sets s JOIN exercises e ON e.id = s.exerciseId ORDER BY s.sortOrder, s.setNumber').all();
+  assert.equal(actual.length, 10);
+  assert.ok(actual.every(s => s.workoutId === workout.id && s.completed === 0 && s.weight === 0 && s.restSeconds === 90 && s.kind === 'working'));
+  assert.deepEqual(actual.filter(s => s.setNumber === 1).map(s => [s.name, s.reps, s.unit]), [
+    ['徒手弓步蹲', 10, 'reps'], ['俯卧撑', 8, 'reps'], ['臀桥', 15, 'reps'], ['平板支撑', 20, 'seconds'], ['卷腹', 15, 'reps'],
+  ]);
+  assert.deepEqual(actual.map(s => s.setNumber), [1, 2, 1, 2, 1, 2, 1, 2, 1, 2]);
+  await assert.rejects(startSingleSession(db, home[0].id, 'a'), /已有进行中的训练/);
+  assert.equal(native.prepare('SELECT COUNT(*) AS n FROM workouts').get().n, 1);
+  assert.equal(native.prepare('SELECT COUNT(*) AS n FROM workout_sets').get().n, 10);
+  assert.deepEqual(await db.getAllAsync('SELECT * FROM plans ORDER BY id'), plansBefore);
+  assert.deepEqual(await readTrainingSchedule(db), []);
+  native.close();
+  console.log('Passed: single-day set limits, ordering, timed/repetition targets, atomic rollback, active-session protection and unchanged plans/calendar.');
+}
+
 // v3.1: exact gear matches, calendar rotation and atomic plan/schedule writes.
 {
   const { matchingPrograms, buildProgramCalendar, programAdherence } = loadSource(path.join(root, 'src/lib/program-calendar.ts'));
