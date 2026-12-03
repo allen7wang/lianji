@@ -22,7 +22,10 @@ export type ExerciseProgressPoint = {
   e1rm?: number;
 };
 
+type RepRecord = { reps: number; weight: number; workout: Workout; matches: number };
+
 export type ExerciseProgress = {
+  repRecords: RepRecord[];
   exerciseId: string;
   points: ExerciseProgressPoint[];
   best: Partial<Record<ProgressMetric, ExerciseProgressPoint>>;
@@ -87,6 +90,7 @@ export function buildTrainingProgress(workouts: Workout[], sets: WorkoutSet[]) {
   }
 
   const byExercise = new Map<string, ExerciseProgress>();
+  const repRecords = new Map<string, Map<number, RepRecord>>();
   const sessions: TrainingSession[] = finished.map(workout => {
     const day = localDayKey(new Date(workout.startedAt));
     const completed = completedByWorkout.get(workout.id) ?? [];
@@ -110,6 +114,20 @@ export function buildTrainingProgress(workouts: Workout[], sets: WorkoutSet[]) {
       }
       point.reps = Math.max(point.reps ?? 0, set.reps);
       if (set.weight > 0) {
+        if (Number.isInteger(set.reps)) {
+          let byReps = repRecords.get(set.exerciseId);
+          if (!byReps) {
+            byReps = new Map();
+            repRecords.set(set.exerciseId, byReps);
+          }
+          const record = byReps.get(set.reps);
+          if (!record || set.weight > record.weight) {
+            byReps.set(set.reps, { reps: set.reps, weight: set.weight, workout, matches: 1 });
+          } else if (set.weight === record.weight) {
+            // Sessions are newest first, so keep the existing source for a tie.
+            record.matches++;
+          }
+        }
         const setVolume = set.weight * set.reps;
         volume += setVolume;
         point.volume = (point.volume ?? 0) + setVolume;
@@ -127,7 +145,7 @@ export function buildTrainingProgress(workouts: Workout[], sets: WorkoutSet[]) {
       if (!point.reps && !point.seconds) continue;
       let progress = byExercise.get(exerciseId);
       if (!progress) {
-        progress = { exerciseId, points: [], best: {} };
+        progress = { exerciseId, points: [], best: {}, repRecords: [] };
         byExercise.set(exerciseId, progress);
       }
       progress.points.push(point);
@@ -144,6 +162,10 @@ export function buildTrainingProgress(workouts: Workout[], sets: WorkoutSet[]) {
 
     return { workout, day, completedSets: completed.length, exerciseCount: points.size, volume, timedSeconds };
   });
+  for (const [exerciseId, byReps] of repRecords) {
+    const progress = byExercise.get(exerciseId);
+    if (progress) progress.repRecords = [...byReps.values()].sort((a, b) => a.reps - b.reps);
+  }
   return { sessions, byExercise };
 }
 

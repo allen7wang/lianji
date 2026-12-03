@@ -7,7 +7,7 @@ import { filterExercises } from '@/lib/exercise-library';
 import type { ExerciseProgress, ExerciseProgressPoint, ProgressMetric } from '@/lib/training-progress';
 import { dateLabel, type Exercise, type WeightUnit } from '@/lib/types';
 import { formatVolume, formatWeightValue } from '@/lib/units';
-import { Card, Empty, Field, IconButton, Segmented, SectionTitle, Tag, Txt } from './components';
+import { Button, Card, Empty, Field, IconButton, ListRow, Segmented, SectionTitle, Tag, Txt } from './components';
 import { formatOneRepMaxValue, toDisplayWeight } from './set-display';
 import { makeStyles, radius, space, useTheme } from './theme';
 import { formatProgressNumber, TrainingProgressChart } from './training-progress-chart';
@@ -62,6 +62,7 @@ function ExerciseStats({ progress, onOpenWorkout }: { progress: ExerciseProgress
   const s = useStyles();
   const { c } = useTheme();
   const { preferences: { weightUnit } } = useLibrary();
+  const [allRecords, setAllRecords] = useState(false);
   const [selectedMetric, setSelectedMetric] = useState<ProgressMetric>();
   const options = metrics.filter(item => progress.best[item.value]);
   const metric = options.find(item => item.value === selectedMetric) ?? options[0];
@@ -96,6 +97,15 @@ function ExerciseStats({ progress, onOpenWorkout }: { progress: ExerciseProgress
         {metric.value === 'e1rm' ? <Txt variant="caption" tone="faint">按 Epley 公式由 1–12 次的正式组估算，不含热身组。</Txt> : null}
       </Card>
     </Pressable> : null}
+    {progress.repRecords.length > 0 ? <Card>
+      <SectionTitle title="按次数查最佳重量" />
+      <Txt variant="caption" tone="muted">按实际完成的次数分档。点选可查看最近一次达到该重量的正式组。</Txt>
+      {(allRecords ? progress.repRecords : progress.repRecords.slice(0, 5)).map(record =>
+        <ListRow key={record.reps} title={`${record.reps} 次 · ${formatWeightValue(record.weight, weightUnit)} ${weightUnit}`}
+          subtitle={`${dateLabel(record.workout.startedAt)} · ${record.workout.name} · 共 ${record.matches} 组达到`}
+          onPress={() => onOpenWorkout(record.workout.id)} />)}
+      {progress.repRecords.length > 5 ? <Button variant="plain" label={allRecords ? '收起次数档' : `查看全部 ${progress.repRecords.length} 个次数档`} onPress={() => setAllRecords(value => !value)} /> : null}
+    </Card> : null}
     <SectionTitle title="动作趋势" />
     <TrainingProgressChart description={`${metric.title} · 最近 ${points.length} 次相关训练`} points={points} unit={unit} onOpenWorkout={onOpenWorkout} />
   </>;

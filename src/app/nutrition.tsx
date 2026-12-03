@@ -136,6 +136,7 @@ export default function Nutrition() {
             <ProgressTrack value={protein} tone="data" />
           </>}
         </Card>
+        <Button label="饮食周报" icon="calendar-outline" variant="secondary" onPress={() => router.push('/nutrition-week')} />
         {offset === 0 && quick.length > 0 ? <Card>
           <SectionTitle title="快速记录" />
           <Segmented options={modes} value={mode} onChange={setMode} />

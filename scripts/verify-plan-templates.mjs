@@ -2,37 +2,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
-import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import ts from 'typescript';
+import { loadSource } from './qa/load-source.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const loaded = new Map();
-
-// Execute the real app import and migration modules against an isolated SQLite DB.
-// Type-only Expo imports disappear on transpilation; native modules are not mocked.
-function loadSource(filename) {
-  if (loaded.has(filename)) return loaded.get(filename).exports;
-  if (filename.endsWith('.json')) return JSON.parse(fs.readFileSync(filename, 'utf8'));
-  // Native asset modules resolve to a bundler handle; use the existing path in this harness.
-  if (filename.endsWith('.gif')) { fs.accessSync(filename); return filename; }
-  const module = { exports: {} };
-  loaded.set(filename, module);
-  const require = specifier => {
-    if (!specifier.startsWith('.')) return createRequire(filename)(specifier);
-    let target = path.resolve(path.dirname(filename), specifier);
-    if (!path.extname(target)) target += '.ts';
-    return loadSource(target);
-  };
-  const { outputText } = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
-    fileName: filename,
-  });
-  new Function('require', 'module', 'exports', outputText)(require, module, module.exports);
-  return module.exports;
-}
-
 function database(filename = ':memory:') {
   const native = new DatabaseSync(filename);
   const transaction = async task => {
@@ -1395,6 +1369,65 @@ v3.native.close();
 }
 
 console.log(`Passed: 34 programs / 69 days / ${media.length} demos with offline teaching / ${media.filter(demo => demo.asset).length} bundled GIF mappings; nine sports; timed intervals and rest retained; legacy schema and data preserved; atomic import, workout repeat and history edits; independent plan copies and favorite ordering; backup, training schedule, favorites and weekly goal round-trip, validation and rollback; calendar, weekly activity, personal-record and training comparison metrics; body and nutrition trends; v3 merge, snapshots, warm-up exclusion, RPE and estimated 1RM.`);
+
+// v3.7: exact rep records, calendar-week nutrition, and portable set rows.
+{
+  const tiedSets = [
+    { ...loggedSet(current, 'bench', 45, 8), setNumber: 3 },
+    loggedSet(earlier, 'bench', 45, 8), loggedSet(earlier, 'bench', 50, 5),
+    loggedSet(current, 'bench', 40, 5), loggedSet(current, 'bench', 0, 6),
+    { ...loggedSet(current, 'bench', 500, 8), kind: 'warmup' },
+    loggedSet(draft, 'bench', 1000, 8), loggedSet(current, 'bench', 300, 8, 'seconds'),
+    loggedSet(current, 'bench', 200, 8, 'reps', 0),
+  ];
+  const records = sets => buildTrainingProgress([earlier, draft, current], sets).byExercise.get('bench').repRecords;
+  assert.deepEqual(records(tiedSets).map(r => [r.reps, r.weight, r.workout.id, r.matches]),
+    [[5, 50, earlier.id, 1], [8, 45, current.id, 2]]);
+  assert.equal(records(tiedSets.slice(1))[1].workout.id, earlier.id);
+  console.log('Passed: exact rep records, mixed units, ties, source and recalculation after history edits.');
+}
+{
+  const { nutritionWeek } = loadSource(path.join(root, 'src/lib/nutrition-week.ts'));
+  const today = new Date(2026, 10, 26, 12);
+  const entries = [foodEntry('a', 23, 100, 10, 10, 0), foodEntry('b', 23, 50.5, 5, 5, 0),
+    foodEntry('zero', 25, 0, 0, 0, 0), foodEntry('past', 22, 500, 10, 0, 0), foodEntry('future', 27, 20, 2, 0, 0)];
+  const week = nutritionWeek(entries, today, today, { calorieGoal: 100, proteinGoal: 15 });
+  assert.deepEqual([week.logged, week.elapsed, week.hasEarlier], [2, 4, true]);
+  assert.equal(week.rows[0].entries.length, 2);
+  assert.equal(week.rows[1].entries.length, 0);
+  assert.equal(week.rows[4].future, true);
+  assert.equal(week.rows[4].entries.length, 0);
+  assert.deepEqual(week.calories, { mean: 75.3, comparison: { above: 1, below: 1, equal: 0 } });
+  assert.deepEqual(week.protein, { mean: 7.5, comparison: { above: 0, below: 1, equal: 1 } });
+  const blank = nutritionWeek([], new Date(2027, 0, 1), new Date(2027, 0, 1), { calorieGoal: 0, proteinGoal: 0 });
+  assert.equal(blank.rows[0].key, '2026-12-28');
+  assert.deepEqual(blank.protein, { mean: null, comparison: null });
+  console.log('Passed: nutrition week boundaries, recorded zero, missing and future days, separate goals, drilldown and means.');
+}
+{
+  const { workoutExport, trainingCsv } = loadSource(path.join(root, 'src/lib/workout-csv.ts'));
+  const workout = { ...current, name: ' =示例,"训练"', note: '合成隐私' };
+  const set = { ...loggedSet(current, 'bench', 12.5, 6), id: 'set1', sortOrder: 0, setNumber: 2, rpe: 8.5 };
+  const sets = [set, { ...set, id: 'set0', setNumber: 1, kind: 'warmup' },
+    { ...set, id: 'set2', sortOrder: 1, unit: 'seconds', exerciseId: 'unknown', reps: 30, weight: 0 },
+    { ...set, completed: 0 }, { ...set, workoutId: draft.id }, { ...set, workoutId: earlier.id }];
+  const report = (start, end, warmups = false) => workoutExport([workout, draft, earlier], sets,
+    [{ id: 'bench', name: '带换行\n的动作' }], start, end, warmups);
+  const selected = report('2026-11-02', '2026-11-02');
+  assert.deepEqual([selected.sessions, selected.rows.length, selected.error], [1, 2, '']);
+  assert.deepEqual(selected.rows.map(r => [r.exercise, r.reps, r.seconds]), [['带换行\n的动作', 6, ''], ['未知动作', '', 30]]);
+  assert.equal(report('2026-11-02', '2026-11-02', true).rows[0].kind, '热身组');
+  assert.ok(report('2026-02-29', '2026-03-01').error);
+  assert.ok(report('2026-11-03', '2026-11-02').error);
+  assert.equal(report('2026-11-03', '2026-11-03').sessions, 0);
+  const csv = trainingCsv(selected.rows);
+  assert.equal(csv.charCodeAt(0), 0xfeff);
+  assert.ok(csv.includes(`"' =示例,""训练"""`));
+  assert.ok(csv.includes('"带换行\n的动作"'));
+  assert.ok(csv.includes('12.5,6,"",8.5\r\n'));
+  assert.ok(!csv.includes('合成隐私'));
+  console.log('Passed: CSV range validation, local dates, recorded set ordering, seconds, RPE, privacy, UTF-8 BOM and quoted text.');
+}
 
 // v3.6: arbitrary session references, a single schedule move and a portioned meal copy.
 {

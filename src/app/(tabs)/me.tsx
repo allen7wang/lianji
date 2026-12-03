@@ -1,5 +1,6 @@
-import { File, Paths } from 'expo-file-system';
-import * as Sharing from 'expo-sharing';
+import { File } from 'expo-file-system';
+import { router } from 'expo-router';
+import { saveTextFile } from '@/lib/save-text-file';
 import { getDocumentAsync } from 'expo-document-picker';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Platform, Switch, View } from 'react-native';
@@ -66,20 +67,7 @@ export default function Me() {
     void run('导出失败', async () => {
       const backup = await exportBackupData();
       const filename = `lianji-backup-${backup.exportedAt.slice(0, 10)}.json`;
-      if (Platform.OS === 'web') {
-        const url = URL.createObjectURL(new Blob([JSON.stringify(backup)], { type: 'application/json' }));
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = filename;
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(url), 10000);
-        return;
-      }
-      if (!await Sharing.isAvailableAsync()) throw new Error('当前设备不支持系统分享。');
-      const file = new File(Paths.cache, filename);
-      file.create({ overwrite: true, intermediates: true });
-      file.write(JSON.stringify(backup));
-      await Sharing.shareAsync(file.uri, { mimeType: 'application/json', dialogTitle: '保存练迹备份' });
+      await saveTextFile(JSON.stringify(backup), filename, 'application/json', '保存练迹备份');
     });
   }
 
@@ -169,6 +157,7 @@ export default function Me() {
       </> : null}
     </Card>
     <SectionTitle title="数据与备份" />
+    <Button label="训练明细 CSV" icon="grid-outline" variant="secondary" disabled={!ready || pending} onPress={() => router.push('/workout-export')} />
     <Card>
       <Txt tone="muted">备份可在各端导入。合并时保留本机已有记录，替换前会自动保存快照。</Txt>
       <Button label="导出备份" icon="share-outline" variant="secondary" disabled={!ready || pending} onPress={exportFlow} />
