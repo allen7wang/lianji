@@ -98,6 +98,7 @@ export default function HistoryDetail() {
     {workout.planId && <PlanLoadReview key={workout.id} workoutId={workout.id} planId={workout.planId} />}
     {canSavePlan ? <>
       <Button label="生成训练卡" icon="image-outline" variant="secondary" onPress={() => router.push({ pathname: '/workout-card', params: { id: workout.id } })} />
+      <Button label="对照其他训练" icon="git-compare-outline" variant="secondary" onPress={() => router.push({ pathname: '/compare-sessions', params: { id: workout.id } })} />
       <Button label="存为训练计划" icon="bookmark-outline" variant="secondary" onPress={() => router.push({ pathname: '/plan-editor', params: { workoutId: workout.id } })} />
     </> : null}
     {comparison ? <ComparisonCard comparison={comparison} /> : null}

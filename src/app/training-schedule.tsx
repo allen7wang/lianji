@@ -3,12 +3,12 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, FlatList, Modal, Pressable, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useActions, useHistory, useLibrary } from '@/lib/data';
+import { useActions, useActiveWorkout, useHistory, useLibrary } from '@/lib/data';
 import { localDayKey, mondayOf } from '@/lib/training-progress';
 import { completedScheduleKeys, parseScheduleDay, scheduleKey, scheduleStatus, type ScheduledTraining } from '@/lib/training-schedule';
 import type { Plan } from '@/lib/types';
 import { useTrainingDate } from '@/lib/use-training-date';
-import { Button, Card, Empty, Field, IconButton, Page } from '@/ui/components';
+import { Badge, Button, Card, Empty, Field, IconButton, Page, Sheet, Txt } from '@/ui/components';
 import { makeStyles, useTheme, space } from '@/ui/theme';
 
 const weekdays = ['一', '二', '三', '四', '五', '六', '日'];
@@ -40,10 +40,13 @@ function ScheduleContent({ initialDate, preferredPlanId }: { initialDate: Date |
   const { c } = useTheme();
   const { ready, plans, schedule } = useLibrary();
   const { workouts, sets: workoutSets } = useHistory();
-  const { schedulePlan, unschedulePlan, startWorkout } = useActions();
+  const { schedulePlan, unschedulePlan, moveSchedule, startWorkout } = useActions();
+  const { workout: active } = useActiveWorkout();
   const today = useTrainingDate();
   const [selectedDate, setSelectedDate] = useState<Date | null>(initialDate);
   const [showPicker, setShowPicker] = useState(false);
+  const [moving, setMoving] = useState<ScheduledTraining | null>(null);
+  const [target, setTarget] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const pending = useRef(false);
@@ -67,6 +70,9 @@ function ScheduleContent({ initialDate, preferredPlanId }: { initialDate: Date |
   const assigned = new Set(dayEntries.map(entry => entry.planId));
   const available = plans.filter(plan => !assigned.has(plan.id));
   const preferred = available.find(plan => plan.id === preferredPlanId);
+  const atTarget = entriesByDay.get(target) ?? [];
+  const targetValid = !!parseScheduleDay(target) && target >= todayKey && target !== moving?.day;
+  const duplicate = atTarget.some(e => e.planId === moving?.planId);
 
   function selectDate(next: Date | null) {
     if (pending.current) return;
@@ -151,6 +157,7 @@ function ScheduleContent({ initialDate, preferredPlanId }: { initialDate: Date |
         {dayEntries.length === 0 ? <Card><Text style={styles.muted}>这一天没有安排训练。</Text></Card> : dayEntries.map(entry => {
           const status = scheduleStatus(entry, todayKey, completed);
           const name = planById.get(entry.planId)?.name ?? '未知计划';
+          const started = active?.planId === entry.planId && localDayKey(new Date(active.startedAt)) === entry.day;
           return <Card key={scheduleKey(entry)} style={styles.entry}>
             <View style={styles.entryIcon}><Ionicons name={status === '已完成' ? 'checkmark-circle-outline' : 'calendar-outline'} color={c.accent} size={22} /></View>
             <View style={styles.entryContent}>
@@ -165,10 +172,13 @@ function ScheduleContent({ initialDate, preferredPlanId }: { initialDate: Date |
                 ]);
               });
             }} /> : null}
+            {status !== '已完成' && !started && <Button label="改期" size="sm" variant="secondary" accessibilityLabel={`改期${name}`} disabled={saving} onPress={() => {
+              setError(''); setMoving(entry); setTarget(dayKey < todayKey ? todayKey : localDayKey(shiftDay(date, 1)));
+            }} />}
             <Pressable accessibilityRole="button" accessibilityLabel={`移除${name}的安排`} accessibilityState={{ disabled: saving }} disabled={saving} onPress={() => confirmRemoval(entry, name)} style={({ pressed }) => [styles.remove, pressed && styles.pressed]}><Ionicons name="trash-outline" color={c.danger} size={20} /></Pressable>
           </Card>;
         })}
-        {!showPicker && error ? <Text accessibilityRole="alert" accessibilityLiveRegion="assertive" style={styles.error}>{error}</Text> : null}
+        {!showPicker && !moving && error ? <Text accessibilityRole="alert" accessibilityLiveRegion="assertive" style={styles.error}>{error}</Text> : null}
         {!canAssign ? <Text style={styles.muted}>可以为今天或之后的日期添加安排。</Text> : null}
         {canAssign && !plans.length ? <Button label="前往训练计划" icon="arrow-forward" variant="secondary" onPress={() => router.navigate('/plans')} /> : null}
         {canAssign && preferred ? <Button label={saving ? '正在处理…' : `安排「${preferred.name}」`} icon="add" disabled={saving} onPress={() => { void add(preferred); }} /> : null}
@@ -176,6 +186,20 @@ function ScheduleContent({ initialDate, preferredPlanId }: { initialDate: Date |
         {canAssign && plans.length > 0 && !available.length ? <Text style={styles.muted}>所有计划都已安排在这一天。</Text> : null}
       </>}
       {showPicker ? <SchedulePlanPicker date={date} plans={preferred ? available.filter(plan => plan.id !== preferred.id) : available} canAssign={canAssign} saving={saving} error={error} onClose={closePicker} onSelect={plan => { void add(plan); }} /> : null}
+      {moving && <Sheet visible title="单次训练改期" subtitle={`${moving.day} · ${planById.get(moving.planId)?.name}`} closeDisabled={saving} onClose={() => { setMoving(null); setError(''); }}>
+        <Field label="改到日期" value={target} placeholder="YYYY-MM-DD" maxLength={10} onChangeText={value => { setTarget(value); setError(''); }} />
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          {[0, 1, 7].map((offset, i) => <Badge key={offset} label={['今天', '明天', '一周后'][i]} onPress={() => { setTarget(localDayKey(shiftDay(today, offset))); setError(''); }} />)}
+        </View>
+        <Txt tone="muted">{!targetValid ? '请选择今天或之后、且与原安排不同的日期。' : duplicate ? '目标日期已有同一计划，请选择其他日期。' :
+          atTarget.length ? `当天另有：${atTarget.map(e => planById.get(e.planId)?.name).join('、')}` : '目标日期没有其他安排。'}</Txt>
+        {!!error && <Txt tone="danger" accessibilityRole="alert">{error}</Txt>}
+        <Button label="确认改期" loading={saving} disabled={!targetValid || duplicate} onPress={async () => {
+          if (await updateSchedule(() => moveSchedule(moving, target), '改期失败，请重试。')) {
+            setMoving(null); setSelectedDate(parseScheduleDay(target));
+          }
+        }} />
+      </Sheet>}
     </View>
   </Page>;
 }

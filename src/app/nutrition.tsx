@@ -2,8 +2,9 @@ import { router } from 'expo-router';
 import { useMemo, useRef, useState } from 'react';
 import { Alert, FlatList, View } from 'react-native';
 import { useActions, useLibrary, useWellness } from '@/lib/data';
-import { dayTotals, frequentFoods, goalProgress, mealForTime, meals, recentFoods, sameLocalDay, type FoodTemplate } from '@/lib/nutrition';
-import { dateLabel, type FoodEntry } from '@/lib/types';
+import { dayTotals, frequentFoods, goalProgress, mealForTime, meals, nutritionTotals, recentFoods, sameLocalDay, type FoodTemplate } from '@/lib/nutrition';
+import { dateLabel, id, type FoodEntry } from '@/lib/types';
+import { mealScales, scaleFood } from '@/lib/meal-copy';
 import { buildNutritionTrend } from '@/lib/wellness-trend';
 import { Badge, Button, Card, Empty, Field, Header, IconButton, ListRow, Metric, Page, ProgressTrack, SectionTitle, Segmented, Sheet, Txt } from '@/ui/components';
 import { space } from '@/ui/theme';
@@ -20,8 +21,12 @@ const nutrients = [
 export default function Nutrition() {
   const { ready, preferences } = useLibrary();
   const { foodEntries } = useWellness();
-  const { addFoodEntry, deleteFoodEntry, relogFood, setPreferences } = useActions();
-  const [sheet, setSheet] = useState<'food' | 'goals' | null>(null);
+  const { addFoodEntry, deleteFoodEntry, relogFood, copyMeal, setPreferences } = useActions();
+  const [sheet, setSheet] = useState<'food' | 'goals' | 'copy' | null>(null);
+  const [source, setSource] = useState<{ entries: FoodEntry[]; batchId: string } | null>(null);
+  const [factor, setFactor] = useState(1);
+  const preview = useMemo(() => source?.entries.map(entry => ({ id: entry.id, ...scaleFood(entry, factor) })) ?? [], [source, factor]);
+  const mealTotal = nutritionTotals(preview);
   const [offset, setOffset] = useState(0);
   const [meal, setMeal] = useState(mealForTime);
   const [food, setFood] = useState(emptyFood);
@@ -144,11 +149,15 @@ export default function Nutrition() {
       </View>}
       ListEmptyComponent={<Empty icon="nutrition-outline" title={ready ? '当天没有饮食记录' : '正在读取饮食记录'} subtitle={ready ? '记录每餐营养，查看每日摄入。' : ''} />}
       renderItem={({ item: { entry, heading } }) => <View style={{ gap: space.sm }}>
-        {heading ? <Txt variant="bodyStrong">{heading}</Txt> : null}
+        {heading ? <SectionTitle title={heading} action={`复用${entry.meal || '其他'}整餐`} onAction={() => {
+          if (running.current || sheet) return;
+          setSource({ entries: entries.filter(item => item.meal === entry.meal), batchId: id() });
+          setMeal(mealForTime()); setFactor(1); setSheet('copy');
+        }} /> : null}
         <Card><ListRow title={entry.name} subtitle={`${entry.portion} · ${entry.calories} 千卡 · 蛋白 ${entry.protein} g · 碳水 ${entry.carbs} g · 脂肪 ${entry.fat} g`}
           divider={false} icon="restaurant-outline" right={<IconButton icon="trash-outline" label={`删除${entry.name}`} variant="plain" onPress={() => remove(entry)} />} /></Card>
       </View>} />
-    <Sheet visible={sheet !== null} title={sheet === 'goals' ? '每日营养目标' : '添加食物'}
+    <Sheet visible={sheet !== null} title={sheet === 'goals' ? '每日营养目标' : sheet === 'copy' ? '复用整餐' : '添加食物'}
       subtitle={sheet === 'goals' ? '填 0 可关闭对应目标' : undefined}
       closeDisabled={pending} onClose={() => setSheet(null)}>
       {sheet === 'food' ? <>
@@ -158,6 +167,20 @@ export default function Nutrition() {
         {nutrients.map(({ field, label }) => <Field key={field} label={label} value={food[field]} keyboardType="decimal-pad"
           onChangeText={value => setFood(current => ({ ...current, [field]: value }))} />)}
         <Button label="保存食物" loading={pending} onPress={saveFood} />
+      </> : sheet === 'copy' && source ? <>
+        <Txt>{dateLabel(source.entries[0].loggedAt)} · {source.entries[0].meal} · {source.entries.length} 项食物</Txt>
+        <SectionTitle title="按原餐份量换算" />
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.sm }}>{mealScales.map(n => <Badge key={n} label={`${n} 倍`} active={factor === n} onPress={() => setFactor(n)} />)}</View>
+        <SectionTitle title="记入今天的餐次" />
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.sm }}>{meals.map(m => <Badge key={m} label={m} active={meal === m} onPress={() => setMeal(m)} />)}</View>
+        <Card variant="data"><Txt variant="title3">整餐共 {mealTotal.calories} 千卡</Txt>
+          <Txt>蛋白质 {mealTotal.protein} g · 碳水 {mealTotal.carbs} g · 脂肪 {mealTotal.fat} g</Txt></Card>
+        {preview.map(item => <Card key={item.id}><Txt variant="bodyStrong">{item.name} · {item.portion}</Txt>
+          <Txt>{item.calories} 千卡 · 蛋白 {item.protein} g · 碳水 {item.carbs} g · 脂肪 {item.fat} g</Txt></Card>)}
+        <Button label={`确认记入今天的${meal}`} loading={pending} onPress={() => run(async () => {
+          await copyMeal(source.entries, factor, meal, source.batchId);
+          setSheet(null); setSource(null); setOffset(0); setMessage(`已记入今天的${meal}，共 ${source.entries.length} 项食物。`);
+        })} />
       </> : sheet === 'goals' ? <>
         <Field label="热量 · 千卡" value={calorieGoal} onChangeText={setCalorieGoal} keyboardType="number-pad" />
         <Field label="蛋白质 · g" value={proteinGoal} onChangeText={setProteinGoal} keyboardType="number-pad" />

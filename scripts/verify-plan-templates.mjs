@@ -1395,3 +1395,76 @@ v3.native.close();
 }
 
 console.log(`Passed: 34 programs / 69 days / ${media.length} demos with offline teaching / ${media.filter(demo => demo.asset).length} bundled GIF mappings; nine sports; timed intervals and rest retained; legacy schema and data preserved; atomic import, workout repeat and history edits; independent plan copies and favorite ordering; backup, training schedule, favorites and weekly goal round-trip, validation and rollback; calendar, weekly activity, personal-record and training comparison metrics; body and nutrition trends; v3 merge, snapshots, warm-up exclusion, RPE and estimated 1RM.`);
+
+// v3.6: arbitrary session references, a single schedule move and a portioned meal copy.
+{
+  const { completedSetsByWorkout, compareExerciseWork } = loadSource(path.join(root, 'src/lib/training-comparison.ts'));
+  const first = loggedWorkout('reference', 1), second = loggedWorkout('current', 2);
+  const bench = loggedSet(first, 'bench', 20, 10);
+  const sets = [bench, { ...bench, kind: 'warmup' }, { ...bench, completed: 0 }, { ...bench, reps: 0 },
+    loggedSet(first, 'old', 0, 12), loggedSet(second, 'bench', 25, 10), loggedSet(second, 'clock', 50, 20, 'seconds')];
+  const indexed = completedSetsByWorkout([first, second], sets);
+  const rows = compareExerciseWork(indexed.get(first.id), indexed.get(second.id));
+  assert.deepEqual(rows.map(row => row.exerciseId), ['bench', 'clock', 'old']);
+  assert.deepEqual(rows[0].reference, { sets: 1, reps: 10, seconds: 0, volume: 200 });
+  assert.equal(rows[0].current.volume, 250);
+  assert.equal(rows[1].reference, undefined);
+  assert.deepEqual(rows[1].current, { sets: 1, reps: 0, seconds: 20, volume: 0 });
+  assert.equal(rows[2].current, undefined);
+  console.log('Passed: arbitrary session pair, ID-based union, warm-up exclusions, reps and timed work.');
+}
+
+{
+  const { moveScheduledTraining } = loadSource(path.join(root, 'src/lib/database.ts'));
+  const { plusDays } = loadSource(path.join(root, 'src/lib/training-progress.ts'));
+  const { db, native } = database();
+  await migrate(db);
+  const today = localDayKey(new Date()), tomorrow = localDayKey(plusDays(new Date(), 1));
+  const past = localDayKey(plusDays(new Date(), -1)), planId = 'starter_push';
+  const old = { day: past, planId };
+  await insertScheduledTraining(db, past, planId);
+  await insertScheduledTraining(db, today, 'starter_pull');
+  await insertScheduledTraining(db, tomorrow, planId);
+  await assert.rejects(moveScheduledTraining(db, old, tomorrow), /已有同一计划/);
+  await assert.rejects(moveScheduledTraining(db, old, past), /请选择/);
+  await moveScheduledTraining(db, old, today);
+  assert.equal((await readTrainingSchedule(db)).length, 3);
+  assert.equal((await readTrainingSchedule(db)).filter(e => e.day === today).length, 2);
+  await assert.rejects(moveScheduledTraining(db, old, localDayKey(plusDays(new Date(), 2))), /原安排已变更/);
+  const activeId = await startWorkoutFromPlan(db, planId);
+  const future = localDayKey(plusDays(new Date(), 3));
+  await assert.rejects(moveScheduledTraining(db, { day: today, planId }, future), /训练记录/);
+  await db.runAsync('UPDATE workouts SET endedAt = ? WHERE id = ?', new Date().toISOString(), activeId);
+  await db.runAsync('UPDATE workout_sets SET completed = 1 WHERE workoutId = ?', activeId);
+  await assert.rejects(moveScheduledTraining(db, { day: today, planId }, future), /训练记录/);
+  await removeScheduledTraining(db, today, planId);
+  await assert.rejects(moveScheduledTraining(db, { day: tomorrow, planId }, today), /训练记录/);
+  native.close();
+  console.log('Passed: missed-session move, duplicate target, coexisting plans, stale source, started/completed source and completed target protection.');
+}
+
+{
+  const { copyMeal, scaleFood } = loadSource(path.join(root, 'src/lib/meal-copy.ts'));
+  const { db, native } = database();
+  await migrate(db);
+  for (const [key, calories] of [['a', 210.52], ['b', 120]]) {
+    await db.runAsync('INSERT INTO food_entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', key, '2025-11-30T12:00:00Z', '早餐', key, '1 碗', calories, 10, 18, 5);
+  }
+  const original = await db.getAllAsync('SELECT * FROM food_entries ORDER BY id');
+  assert.equal(scaleFood(original[0], 1).calories, 210.52);
+  assert.equal(scaleFood(original[0], 0.5).calories, 105.3);
+  await assert.rejects(copyMeal(db, original, 3, '晚餐', 'invalid'), /请选择/);
+  await assert.rejects(copyMeal(db, [original[0], { ...original[1], protein: 50 }], 2, '晚餐', 'stale'), /原餐记录已变更/);
+  assert.equal(native.prepare('SELECT COUNT(*) AS n FROM food_entries').get().n, 2);
+  await copyMeal(db, original, 1.5, '午餐', 'batch');
+  await copyMeal(db, original, 1.5, '午餐', 'batch');
+  await assert.rejects(copyMeal(db, original, 0.5, '午餐', 'batch'), /已保存/);
+  const saved = await db.getAllAsync('SELECT * FROM food_entries ORDER BY id');
+  assert.equal(saved.length, 4);
+  assert.deepEqual(saved.slice(0, 2), original);
+  assert.deepEqual(saved.slice(2).map(e => [e.meal, e.portion, e.calories, e.protein]), [
+    ['午餐', '1.5 × 1 碗', 315.8, 15], ['午餐', '1.5 × 1 碗', 180, 15],
+  ]);
+  native.close();
+  console.log('Passed: meal preview scaling, whole-meal rollback, stable originals, repeated save and target portions.');
+}

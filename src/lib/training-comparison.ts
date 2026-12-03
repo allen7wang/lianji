@@ -29,13 +29,35 @@ function earlierWorkouts(current: Workout, workouts: Workout[]) {
     .map(item => item.workout);
 }
 
-function completedSetsByWorkout(workouts: Workout[], sets: WorkoutSet[]) {
+export function completedSetsByWorkout(workouts: Workout[], sets: WorkoutSet[]) {
   const byWorkout = new Map(workouts.map(workout => [workout.id, [] as WorkoutSet[]]));
   for (const set of sets) {
     // Warm-ups never serve as a reference or count toward a comparison.
     if (set.completed && !isWarmup(set) && Number.isFinite(set.reps) && set.reps > 0) byWorkout.get(set.workoutId)?.push(set);
   }
   return byWorkout;
+}
+
+/** Compare counts and load only within their original units, matching stable exercise IDs. */
+export function compareExerciseWork(reference: WorkoutSet[], current: WorkoutSet[]) {
+  function summarize(sets: WorkoutSet[]) {
+    const rows = new Map<string, { sets: number; reps: number; seconds: number; volume: number }>();
+    for (const set of sets) {
+      const row = rows.get(set.exerciseId) ?? { sets: 0, reps: 0, seconds: 0, volume: 0 };
+      row.sets++;
+      if (set.unit === 'seconds') row.seconds += set.reps;
+      else {
+        row.reps += set.reps;
+        row.volume += set.weight * set.reps;
+      }
+      rows.set(set.exerciseId, row);
+    }
+    return rows;
+  }
+  const before = summarize(reference);
+  const after = summarize(current);
+  const ids = new Set([...after.keys(), ...before.keys()]);
+  return [...ids].map(exerciseId => ({ exerciseId, reference: before.get(exerciseId), current: after.get(exerciseId) }));
 }
 
 export function findPreviousExerciseSets(current: Workout, workouts: Workout[], sets: WorkoutSet[]) {

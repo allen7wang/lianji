@@ -45,3 +45,4 @@
 
 - [product-analysis.md](./product-analysis.md)：问题与场景、用户画像、功能与代码位置、竞品对比、现状评估、3 / 6 / 12 个月路线图。
 - [commercialization.md](./commercialization.md)：市场规模、商业模式与定价、渠道、成本与单位经济、风险合规、验证实验。
+- 根据 v3.5 已交付能力重新评估自选训练对照、单次改期和整餐复用，列出取舍与待验证的商业假设。[v3.6 需求排序与验收](../docs/release-v3.6.0.md)

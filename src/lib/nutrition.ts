@@ -29,10 +29,9 @@ export function sameLocalDay(iso: string, day: Date) {
   return new Date(iso).toDateString() === day.toDateString();
 }
 
-export function dayTotals(entries: FoodEntry[], day: Date): NutritionTotals {
+export function nutritionTotals(entries: NutritionTotals[]): NutritionTotals {
   const totals = { calories: 0, protein: 0, carbs: 0, fat: 0 };
   for (const entry of entries) {
-    if (!sameLocalDay(entry.loggedAt, day)) continue;
     totals.calories += entry.calories;
     totals.protein += entry.protein;
     totals.carbs += entry.carbs;
@@ -40,6 +39,10 @@ export function dayTotals(entries: FoodEntry[], day: Date): NutritionTotals {
   }
   const round = (value: number) => Math.round(value * 10) / 10;
   return { calories: round(totals.calories), protein: round(totals.protein), carbs: round(totals.carbs), fat: round(totals.fat) };
+}
+
+export function dayTotals(entries: FoodEntry[], day: Date): NutritionTotals {
+  return nutritionTotals(entries.filter(entry => sameLocalDay(entry.loggedAt, day)));
 }
 
 /** 0–1 progress toward a goal; null when the goal is not set. */

@@ -2,6 +2,7 @@ import { withWriteTransaction } from './write-transaction';
 import type { SQLiteDatabase } from 'expo-sqlite';
 import { canonicalExerciseId, catalogExercises, starterExercises, starterPlans } from './builtin-exercises';
 import { isScheduleDay, type ScheduledTraining } from './training-schedule';
+import { localDayKey } from './training-progress';
 import { defaultDeviceSettings, defaultPreferences, type DeviceSettings, type Preferences } from './types';
 
 export function isWeeklyGoal(value: unknown): value is number {
@@ -105,6 +106,26 @@ export async function insertScheduledTraining(db: SQLiteDatabase, day: string, p
 export async function removeScheduledTraining(db: SQLiteDatabase, day: string, planId: string) {
   if (!isScheduleDay(day)) throw new Error('请选择有效的训练日期。');
   await db.runAsync('DELETE FROM training_schedule WHERE day = ? AND planId = ?', day, planId);
+}
+
+export async function moveScheduledTraining(db: SQLiteDatabase, entry: ScheduledTraining, target: string) {
+  if (!isScheduleDay(entry.day) || !isScheduleDay(target) || target < localDayKey(new Date()) || target === entry.day) {
+    throw new Error('请选择今天或之后、且与原安排不同的日期。');
+  }
+  await withWriteTransaction(db, async tx => {
+    if (await tx.getFirstAsync('SELECT 1 FROM training_schedule WHERE day = ? AND planId = ?', target, entry.planId)) {
+      throw new Error('目标日期已有同一计划，请选择其他日期。');
+    }
+    const logged = await tx.getAllAsync<{ startedAt: string }>(`
+      SELECT w.startedAt FROM workouts w WHERE w.planId = ? AND (w.endedAt IS NULL OR
+        EXISTS (SELECT 1 FROM workout_sets s WHERE s.workoutId = w.id AND s.completed = 1))
+    `, entry.planId);
+    if (logged.some(w => [entry.day, target].includes(localDayKey(new Date(w.startedAt))))) {
+      throw new Error('原日期或目标日期已有这项计划的训练记录，无法改期。');
+    }
+    const result = await tx.runAsync('UPDATE training_schedule SET day = ? WHERE day = ? AND planId = ?', target, entry.day, entry.planId);
+    if (!result.changes) throw new Error('原安排已变更，请重新查看日历。');
+  });
 }
 
 export async function readFavoritePlanIds(db: SQLiteDatabase) {

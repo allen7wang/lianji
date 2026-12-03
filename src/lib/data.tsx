@@ -1,12 +1,13 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useSQLiteContext, type SQLiteDatabase } from 'expo-sqlite';
 import { exportBackup, importBackup, latestSnapshot, mergeBackup, undoLastImport, type BackupFile, type MergeSummary, type RestoreMode, type SnapshotInfo } from './backup';
-import { insertScheduledTraining, readDeviceSettings, readFavoritePlanIds, readPreferences, readTrainingSchedule, readWeeklyGoal, removeScheduledTraining, writeDeviceSettings, writePlanFavorite, writePreferences, writeWeeklyGoal } from './database';
+import { insertScheduledTraining, moveScheduledTraining, readDeviceSettings, readFavoritePlanIds, readPreferences, readTrainingSchedule, readWeeklyGoal, removeScheduledTraining, writeDeviceSettings, writePlanFavorite, writePreferences, writeWeeklyGoal } from './database';
 import { saveHealthBodyEntry, saveHealthWorkout } from './health';
 import type { CalendarPattern } from './program-calendar';
 import { applyPlanLoad, type LoadReview } from './plan-load-review';
 import { importPlanTemplate, scheduleProgram } from './import-plan-template';
 import type { FoodTemplate } from './nutrition';
+import { copyMeal } from './meal-copy';
 import type { ScheduledTraining } from './training-schedule';
 import { withWriteTransaction } from './write-transaction';
 import { addWorkoutExercise, appendWorkoutSet, applyWorkoutWeight, deleteWorkoutSet, editFinishedWorkout, finishActiveWorkout, moveWorkoutExercise, repeatWorkoutFromHistory, replaceWorkoutExercise, reusePreviousWorkoutSet, setWorkoutSetKind, startSingleSession, startWorkoutFromPlan, updateWorkoutSet, type FinishedWorkoutEdit, type SetPatch } from './workout-storage';
@@ -39,6 +40,7 @@ export type Actions = {
   setDeviceSettings: (patch: Partial<DeviceSettings>) => Promise<void>;
   schedulePlan: (day: string, planId: string) => Promise<void>;
   unschedulePlan: (day: string, planId: string) => Promise<void>;
+  moveSchedule: (entry: ScheduledTraining, target: string) => Promise<void>;
   setPlanFavorite: (planId: string, favorite: boolean) => Promise<void>;
   scheduleProgram: (programId: string, pattern: CalendarPattern) => Promise<number>;
   addProgramTemplate: (programId: string) => Promise<number>;
@@ -70,6 +72,7 @@ export type Actions = {
   deleteBodyEntry: (entryId: string) => Promise<void>;
   addFoodEntry: (entry: Omit<FoodEntry, 'id' | 'loggedAt'>) => Promise<void>;
   relogFood: (food: FoodTemplate, meal: string) => Promise<void>;
+  copyMeal: (source: FoodEntry[], factor: number, meal: string, batchId: string) => Promise<void>;
   deleteFoodEntry: (entryId: string) => Promise<void>;
 
   exportBackupData: () => Promise<BackupFile>;
@@ -191,6 +194,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       async setDeviceSettings(patch) { await writeDeviceSettings(db, patch); await reloadLibrary(); },
       async schedulePlan(day, planId) { await insertScheduledTraining(db, day, planId); await reloadLibrary(); },
       async unschedulePlan(day, planId) { await removeScheduledTraining(db, day, planId); await reloadLibrary(); },
+      async moveSchedule(entry, target) { await moveScheduledTraining(db, entry, target); await reloadLibrary(); },
       async setPlanFavorite(planId, favorite) { await writePlanFavorite(db, planId, favorite); await reloadLibrary(); },
       async scheduleProgram(programId, pattern) {
         const added = await scheduleProgram(db, programId, pattern);
@@ -296,6 +300,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         await db.runAsync('INSERT INTO food_entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', id(), new Date().toISOString(), meal, food.name, food.portion, food.calories, food.protein, food.carbs, food.fat);
         await reloadWellness();
       },
+      async copyMeal(source, factor, meal, batchId) { await copyMeal(db, source, factor, meal, batchId); await reloadWellness(); },
       async deleteFoodEntry(entryId) { await db.runAsync('DELETE FROM food_entries WHERE id = ?', entryId); await reloadWellness(); },
 
       exportBackupData: () => exportBackup(db),
