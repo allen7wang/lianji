@@ -11,7 +11,7 @@ import { copyMeal } from './meal-copy';
 import type { ScheduledTraining } from './training-schedule';
 import { withWriteTransaction } from './write-transaction';
 import { accountRead, accountWrite, isAccountEdition } from './identity-account';
-import { addWorkoutExercise, appendWorkoutSet, applyWorkoutWeight, deleteWorkoutSet, editFinishedWorkout, finishActiveWorkout, moveWorkoutExercise, repeatWorkoutFromHistory, replaceWorkoutExercise, reusePreviousWorkoutSet, setWorkoutSetKind, startWorkoutFromPlan, updateWorkoutSet, type FinishedWorkoutEdit, type SetPatch } from './workout-storage';
+import { addWorkoutExercise, appendWorkoutSet, applyWorkoutWeight, deleteWorkoutSet, editFinishedWorkout, finishActiveWorkout, moveWorkoutExercise, repeatWorkoutFromHistory, replaceWorkoutExercise, reusePreviousWorkoutSet, setWorkoutSetKind, startSingleSession, startWorkoutFromPlan, updateWorkoutSet, type FinishedWorkoutEdit, type SetPatch } from './workout-storage';
 import { defaultDeviceSettings, defaultPreferences, id, volumeOf, type BodyEntry, type DeviceSettings, type Exercise, type FoodEntry, type Plan, type PlanDraftItem, type PlanItem, type Preferences, type SetKind, type Workout, type WorkoutSet } from './types';
 
 export type LibraryState = {
