@@ -10,7 +10,8 @@ import type { FoodTemplate } from './nutrition';
 import { copyMeal } from './meal-copy';
 import type { ScheduledTraining } from './training-schedule';
 import { withWriteTransaction } from './write-transaction';
-import { addWorkoutExercise, appendWorkoutSet, applyWorkoutWeight, deleteWorkoutSet, editFinishedWorkout, finishActiveWorkout, moveWorkoutExercise, repeatWorkoutFromHistory, replaceWorkoutExercise, reusePreviousWorkoutSet, setWorkoutSetKind, startSingleSession, startWorkoutFromPlan, updateWorkoutSet, type FinishedWorkoutEdit, type SetPatch } from './workout-storage';
+import { accountRead, accountWrite, isAccountEdition } from './identity-account';
+import { addWorkoutExercise, appendWorkoutSet, applyWorkoutWeight, deleteWorkoutSet, editFinishedWorkout, finishActiveWorkout, moveWorkoutExercise, repeatWorkoutFromHistory, replaceWorkoutExercise, reusePreviousWorkoutSet, setWorkoutSetKind, startWorkoutFromPlan, updateWorkoutSet, type FinishedWorkoutEdit, type SetPatch } from './workout-storage';
 import { defaultDeviceSettings, defaultPreferences, id, volumeOf, type BodyEntry, type DeviceSettings, type Exercise, type FoodEntry, type Plan, type PlanDraftItem, type PlanItem, type Preferences, type SetKind, type Workout, type WorkoutSet } from './types';
 
 export type LibraryState = {
@@ -314,6 +315,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         await reloadAll();
       }),
     };
+
   }, [db]);
 
   useEffect(() => {
@@ -355,4 +357,18 @@ export const useActiveWorkout = () => required(useContext(ActiveContext), 'useAc
 /** Body and food entries. */
 export const useWellness = () => required(useContext(WellnessContext), 'useWellness');
 /** Stable write operations; components that only write never re-render from data changes. */
-export const useActions = () => required(useContext(ActionsContext), 'useActions');
+export function useActions(): Actions {
+  const actions = required(useContext(ActionsContext), 'useActions');
+  const db = useSQLiteContext();
+  return useMemo(() => {
+    if (!isAccountEdition()) return actions;
+    // All account mutations (including single-statement actions) share one queue
+    // and are acknowledged only after the server stores the relational snapshot.
+    return Object.fromEntries(Object.entries(actions).map(([name, action]) => {
+      const invoke = action as (...args: unknown[]) => Promise<unknown>;
+      return [name, (...args: unknown[]) => name === 'exportBackupData'
+        ? accountRead(() => invoke(...args))
+        : accountWrite(db, () => invoke(...args))];
+    })) as Actions;
+  }, [actions, db]);
+}

@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { AppState } from 'react-native';
 import { useSQLiteContext } from 'expo-sqlite';
 import { readDeviceValue, writeDeviceValue } from './database';
+import { accountWrite } from './identity-account';
 import { useActiveWorkout, useLibrary } from './data';
 import { haptic } from './feedback';
 import { cancelTimerNotification, scheduleTimerNotification } from './notifications';
@@ -50,7 +51,7 @@ export function WorkoutTimerProvider({ children }: { children: ReactNode }) {
     current.current = next;
     setTimer(next);
     if (previous?.notificationId && previous.notificationId !== next?.notificationId) void cancelTimerNotification(previous.notificationId);
-    void writeDeviceValue(db, STORAGE_KEY, next).catch(() => {});
+    void accountWrite(db, () => writeDeviceValue(db, STORAGE_KEY, next)).catch(() => {});
   }, [db]);
 
   useEffect(() => {
@@ -62,7 +63,7 @@ export function WorkoutTimerProvider({ children }: { children: ReactNode }) {
         current.current = saved;
         setTimer(saved);
       } else if (saved) {
-        void writeDeviceValue(db, STORAGE_KEY, null);
+        void accountWrite(db, () => writeDeviceValue(db, STORAGE_KEY, null)).catch(() => {});
       }
     }).catch(() => { loaded.current = true; });
     return () => { cancelled = true; };

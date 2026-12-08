@@ -5,6 +5,7 @@ import { loadSource } from '../scripts/qa/load-source.mjs';
 
 const { withWriteTransaction } = loadSource(fileURLToPath(new URL('../src/lib/write-transaction.web.ts', import.meta.url)));
 
+
 test('browser writes cannot interleave and a failed write does not block the next transaction', async () => {
   const events = [];
   const db = { withTransactionAsync: async callback => { events.push('begin'); try { await callback(); events.push('commit'); } catch (error) { events.push('rollback'); throw error; } } };
