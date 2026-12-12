@@ -189,7 +189,7 @@ function ActiveWorkout({ workout }: { workout: Workout }) {
     ]);
   };
 
-  return <SafeAreaView style={s.screen} edges={['top']}>
+  return <SafeAreaView style={s.screen} edges={['top', 'bottom']}>
     {deviceSettings.keepAwake ? <KeepAwake /> : null}
     <View style={s.header}>
       <IconButton icon="chevron-down" label="返回" onPress={() => router.back()} />

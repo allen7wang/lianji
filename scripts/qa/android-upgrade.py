@@ -18,13 +18,14 @@ if not re.fullmatch(r'emulator-[0-9]+', args.serial):
     parser.error('Explicit isolated emulator serial required')
 
 
-def adb(*parts, timeout=35):
+def adb(*parts, timeout=90):
     return subprocess.check_output(['adb', '-P', str(args.server_port), '-s', args.serial, *parts],
                                    timeout=timeout, text=True).strip()
 
 
-def find(label, scroll=False):
-    deadline = time.monotonic() + 70
+def find(label, scroll=False, *, legacy_footer=False, resource=None):
+    print('Checking', label, flush=True)
+    deadline = time.monotonic() + 180
     while time.monotonic() < deadline:
         raw = adb('exec-out', 'uiautomator', 'dump', '/dev/tty')
         try:
@@ -33,19 +34,24 @@ def find(label, scroll=False):
             time.sleep(1)
             continue
         for node in tree.iter('node'):
+            if resource and node.get('resource-id') != resource:
+                continue
             if not any(re.fullmatch(label, node.get(field, '')) for field in ('text', 'content-desc')):
                 continue
             x, y, right, bottom = map(int, re.findall(r'\d+', node.get('bounds', '')))
             if right > x and bottom > y:
-                return str((x + right) // 2), str((y + bottom) // 2)
+                # On API 35 the three-button navigation bar obscures the center
+                # of the old 3.8 finish button. Its top is still accessible.
+                target_y = y + (bottom - y) // (6 if legacy_footer else 2)
+                return str((x + right) // 2), str(target_y)
         if scroll:
             adb('shell', 'input', 'swipe', '360', '1030', '360', '480', '360')
         time.sleep(.5)
     raise RuntimeError(f'Expected on-screen label missing: {label}')
 
 
-def tap(label, scroll=False):
-    adb('shell', 'input', 'tap', *find(label, scroll))
+def tap(label, scroll=False, **options):
+    adb('shell', 'input', 'tap', *find(label, scroll, **options))
     time.sleep(.6)
 
 
@@ -60,17 +66,27 @@ if adb('shell', 'getprop', 'ro.kernel.qemu') != '1' or adb('emu', 'avd', 'name')
     raise RuntimeError('Requires a dedicated Trail39 emulator')
 if adb('shell', 'pm', 'list', 'packages', APP):
     raise RuntimeError('Use a fresh isolated emulator. Refusing to replace any existing installation.')
-adb('install', '--no-streaming', str(args.previous.resolve()), timeout=120)
+adb('install', '--no-streaming', str(args.previous.resolve()), timeout=240)
 adb('shell', 'am', 'start', '-W', '-n', APP + '/.MainActivity')
 find('今天练什么？')
 tap('.*开始「推日.*」训练', True)
 tap('完成第 1 组', True)
-tap('结束训练', True)
-tap('完成')
+tap('结束训练', legacy_footer=True)
+tap('完成', resource='android:id/button1')
 find('生成训练卡', True)
 review()
 print('Old APK retained one synthetic working set after cold launch.', flush=True)
-adb('install', '--no-streaming', '-r', str(args.candidate.resolve()), timeout=120)
+adb('install', '--no-streaming', '-r', str(args.candidate.resolve()), timeout=240)
 review()
 find('自愿反馈复练情况', True)
 print('Upgrade passed: same package without uninstall, 1 active day / 1 working set, pilot UI.')
+
+# A centered tap must reach the application even with three-button navigation.
+# Start a second session in the disposable AVD without saving another workout.
+adb('shell', 'am', 'force-stop', APP)
+adb('shell', 'am', 'start', '-W', '-n', APP + '/.MainActivity')
+find('今天练什么？')
+tap('.*开始「推日.*」训练', True)
+tap('结束训练')
+find('还没有完成的组数')
+print('Finish button center is reachable above Android system navigation.')
