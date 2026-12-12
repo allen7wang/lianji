@@ -108,3 +108,40 @@ test('old, imported and not-yet-started records reveal no training dates or coun
   assert.deepEqual(progress([],29),{schema,cohort:'notStarted'});
   for(const joined of ['', '2026-02-30', day(30)]) assert.equal(progress([0],29,joined),null);
 });
+
+const { reviewCsv, reviewSchedule } = loadSource(resolve('src/lib/training-review.ts'));
+
+test('drill-down orders valid sessions by local start and never shares details in the public card', () => {
+  const { workouts, sets } = data([0,0,2]);
+  workouts[1].startedAt = new Date(+first - 3600000).toISOString();
+  sets[2].kind = 'warmup';
+  const report = trainingReview([...workouts, workouts[1]], sets, at(3), 'first');
+  const days = report.weeks[0].days;
+  assert.deepEqual(days[0].entries.map(row => row.id), [workouts[1].id, workouts[0].id]);
+  assert.deepEqual(days[2].entries, []);
+  assert.doesNotMatch(JSON.stringify([days[0].entries,report.card]), /private-note/);
+  assert.doesNotMatch(JSON.stringify(report.card), /sensitive|private|2026-/);
+});
+test('calendar reconciliation checks exact day and plan and counts incoming and missed separately', () => {
+  const { workouts, sets } = data([0,1,1]);
+  workouts.forEach(w => {w.planId = 'push';});
+  sets[1].kind = sets[2].kind = 'warmup';
+  const today = at(2);
+  const report = trainingReview(workouts, sets, today, 'first');
+  const rows = [0,0,1,2,27,28].map(offset => ({ day:day(offset), planId:'push' }));
+  rows.push({ day:day(0), planId:'pull' });
+  const summary = reviewSchedule(report, rows.reverse(), workouts, sets, today);
+  assert.deepEqual([summary.completed,summary.missed,summary.upcoming], [2,1,2]);
+  assert.deepEqual(summary.items.map(row => row.day), [day(0),day(0),day(1),day(2),day(27)]);
+  assert.equal(summary.items.find(row => row.planId === 'pull').status,'已错过');
+  assert.equal(report.activeDays, 1);
+});
+test('CSV includes 28 local dates and distinguishes observed zero from future days without names or IDs', () => {
+  const {workouts,sets} = data([0,0]);
+  const csv = reviewCsv(trainingReview(workouts, sets, at(1), 'first'));
+  const lines = csv.trimEnd().split('\r\n');
+  assert.equal(lines.length, 29);
+  assert.deepEqual(lines.slice(1,4), [day(0)+',已观察,2,2',day(1)+',已观察,0,0',day(2)+',观察期外,,']);
+  assert.equal(lines.at(-1), day(27)+',观察期外,,');
+  assert.doesNotMatch(csv,/sensitive|private/);
+});
