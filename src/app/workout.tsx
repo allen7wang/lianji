@@ -41,7 +41,8 @@ export default function WorkoutScreen() {
 }
 
 function KeepAwake() {
-  useKeepAwake('lianji-workout');
+  // A browser may deny the wake lock before this screen unmounts.
+  useKeepAwake('lianji-workout', { suppressDeactivateWarnings: true });
   return null;
 }
 

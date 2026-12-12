@@ -145,6 +145,11 @@ export default function Me() {
         ])} />} />)}
       {bodyEntries.length > 10 ? <Button label={expanded ? '收起' : '显示全部'} variant="plain" onPress={() => setExpanded(value => !value)} /> : null}
     </Card> : <Empty icon="body-outline" title={ready ? '记录身体变化' : '正在读取身体记录'} subtitle={ready ? '添加体重和体脂率，查看历史变化。' : ''} />}
+    <SectionTitle title="训练回顾与反馈" />
+    <Card>
+      <ListRow title="四周训练回顾" icon="calendar-outline" subtitle="从第一次训练到最近 28 天" onPress={() => router.push('/training-review')} />
+      <ListRow title="练迹 Pro" icon="sparkles-outline" subtitle="查看四周对照、成果卡与使用权益" divider={false} onPress={() => router.push('/pro-survey')} />
+    </Card>
     <SectionTitle title="设置" />
     <Card>
       <Txt variant="bodyStrong">重量单位</Txt>

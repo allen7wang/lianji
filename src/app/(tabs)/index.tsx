@@ -131,7 +131,12 @@ export default function Today() {
       </View>
     </Card>}
 
-    {ready && !history.workouts.length && !active && !schedule.length && <Button label="按目标编排训练" variant="secondary" icon="calendar-outline" onPress={() => router.push('/program-builder')} />}
+    {firstWorkout && !active && !schedule.length && <Card>
+      <ListRow title="定制首周训练" subtitle="入门、跑步与骑行等 6 个方向" icon="sparkles-outline" iconTone="accent"
+        onPress={() => router.push({ pathname: '/program-builder', params: { mode: 'starter' } })} />
+      <ListRow title="按目标编排训练" subtitle="从全部模板自选 1 至 8 周计划" icon="calendar-outline" divider={false}
+        onPress={() => router.push('/program-builder')} />
+    </Card>}
 
     {ready ? <WeeklyTrainingGoal weeks={weeks}>
       <View style={s.metrics}>

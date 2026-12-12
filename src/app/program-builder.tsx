@@ -1,9 +1,11 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { useRef, useState } from 'react';
-import { View } from 'react-native';
+import { Pressable, View } from 'react-native';
+import { useTheme } from '@/ui/theme';
 import { useActions, useLibrary } from '@/lib/data';
 import { buildProgramCalendar, gearOptions, matchingPrograms, matchingSessionDays, programGoals, type ProgramGear, type ProgramGoal } from '@/lib/program-calendar';
 import { programSports, templatePlanId, type TrainingProgram } from '@/lib/plan-templates';
+import { recommendStarter, starterGoals, starterWeekdays, type StarterGoal } from '@/lib/starter-week';
 import { localDayKey } from '@/lib/training-progress';
 import { scheduleKey, type ScheduledTraining } from '@/lib/training-schedule';
 import { useTrainingDate } from '@/lib/use-training-date';
@@ -15,7 +17,8 @@ const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '�
 const back = () => router.canGoBack() ? router.back() : router.replace('/plans');
 
 export default function ProgramBuilder() {
-  const single = useLocalSearchParams<{ mode?: string }>().mode === 'single';
+  const { mode } = useLocalSearchParams<{ mode?: string }>();
+  const single = mode === 'single';
   const [goal, setGoal] = useState<ProgramGoal>('入门力量');
   const [gear, setGear] = useState<ProgramGear>('徒手');
   const [sport, setSport] = useState('全部项目');
@@ -24,6 +27,7 @@ export default function ProgramBuilder() {
   const [trial, setTrial] = useState<ReturnType<typeof matchingSessionDays>[number] | null>(null);
   const options = matchingPrograms(goal, gear, sport);
   const days = single ? matchingSessionDays(options, maxSets) : [];
+  if (mode === 'starter') return <StarterWeek />;
   if (single && trial) return <SingleSessionPreview {...trial} onBack={() => setTrial(null)} />;
   if (selected) return <CalendarEditor program={selected} onBack={() => setSelected(null)} />;
   return <Page>
@@ -56,14 +60,58 @@ export default function ProgramBuilder() {
   </Page>;
 }
 
-function CalendarEditor({ program, onBack }: { program: TrainingProgram; onBack: () => void }) {
+function StarterWeek() {
+  const { c } = useTheme();
+  const [goal, setGoal] = useState<StarterGoal>('入门');
+  const [gear, setGear] = useState<ProgramGear>('徒手');
+  const [count, setCount] = useState<1 | 2>(2);
+  const [step, setStep] = useState<'start' | 'preview' | 'schedule'>('start');
+  const { program, fallback } = recommendStarter(goal, gear);
+  const day = program.days[0];
+  const reset = () => setStep('start');
+  const setCountFor = (item: typeof day) => item.exercises.reduce((sum, move) => sum + move.sets, 0);
+  if (step === 'preview') return <SingleSessionPreview program={program} day={day} sets={setCountFor(day)} onBack={reset} />;
+  if (step === 'schedule') return <CalendarEditor program={program} starterCount={count} onBack={reset} />;
+  return <Page>
+    <Header title="首周训练" subtitle="选一个方向，先看看接下来七天怎么练。" onBack={back} />
+    <SectionTitle title="训练方向" />
+    <View style={{ gap: 8 }}>
+      {[0, 3].map(offset => <View key={offset} style={{ flexDirection: 'row', gap: 8 }}>
+        {starterGoals.slice(offset, offset + 3).map(item => <Pressable key={item} accessibilityRole="button"
+          accessibilityState={{ selected: goal === item }} onPress={() => setGoal(item)}
+          style={({ pressed }) => ({ flex: 1, minHeight: 46, borderRadius: 14, padding: 8, alignItems: 'center',
+            justifyContent: 'center', backgroundColor: goal === item ? c.inverse : c.surfaceAlt, opacity: pressed ? 0.75 : 1 })}>
+          <Txt variant="bodyStrong" tone={goal === item ? 'inverse' : 'default'}>{item}</Txt>
+        </Pressable>)}
+      </View>)}
+    </View>
+    <SectionTitle title="可用器械" />
+    <View style={chips}>{gearOptions.map(item => <Badge key={item} label={item} active={item === gear} onPress={() => setGear(item)} />)}</View>
+    <SectionTitle title="首周安排" />
+    <View style={chips}>{([1, 2] as const).map(item => <Badge key={item} label={item + ' 次'} active={item === count} onPress={() => setCount(item)} />)}</View>
+    <Card variant="soft" style={{ gap: 10 }}>
+      <Txt variant="title2" accessibilityLiveRegion="polite">{program.name}</Txt>
+      {fallback && <Txt tone="warning">{goal}专项需要健身房器械，先展示符合当前器械的通用训练。</Txt>}
+      <Txt variant="caption" tone="muted">{program.equipment.join(' / ')}</Txt>
+      {program.days.slice(0, count).map((item, index) => <View key={item.id} style={{ gap: 3 }}>
+        <Txt variant="bodyStrong">第 {1 + index * 3} 天 · {item.name}</Txt>
+        <Txt variant="caption">{item.exercises.length} 个动作 · {setCountFor(item)} 组 · {item.focus}</Txt>
+      </View>)}
+      <Button label="预览并试练第一天" icon="play" onPress={() => setStep('preview')} />
+      <Button label="预览首周日历" variant="secondary" icon="calendar-outline" onPress={() => setStep('schedule')} />
+      <Txt variant="caption" tone="muted">试练只记录一次。日历可改时间，确认后才保存，已有同名模板沿用你的改动。</Txt>
+    </Card>
+  </Page>;
+}
+
+function CalendarEditor({ program, onBack, starterCount }: { program: TrainingProgram; onBack: () => void; starterCount?: 1 | 2 }) {
   const { ready, plans, planItems, exercises, schedule } = useLibrary();
   const { scheduleProgram } = useActions();
   const today = useTrainingDate();
   const todayKey = localDayKey(today);
   const [startDay, setStartDay] = useState(todayKey);
-  const [weeks, setWeeks] = useState(4);
-  const [days, setDays] = useState(() => program.days.map((_, i) => (today.getDay() + Math.floor(i * 7 / program.days.length)) % 7));
+  const [weeks, setWeeks] = useState(starterCount ? 1 : 4);
+  const [days, setDays] = useState(() => starterCount ? starterWeekdays(today.getDay(), starterCount) : program.days.map((_, i) => (today.getDay() + Math.floor(i * 7 / program.days.length)) % 7));
   const [expanded, setExpanded] = useState(false);
   const [saving, setSaving] = useState(false);
   const inFlight = useRef(false);
