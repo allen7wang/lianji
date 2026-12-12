@@ -83,3 +83,28 @@ test('price accepts only assigned values and the optional export is a whitelist'
   assert.throws(() => surveyResponse(68,'任意文本','四周对照'));
   assert.doesNotMatch(JSON.stringify([current.card,report]), /sensitive|private|2026-|weight|exerciseId|workoutId/);
 });
+
+const { pilotProgress } = loadSource(resolve('src/lib/pilot-progress.ts'));
+const progress = (days, offset, joined = day(0), imported = false) => {
+  const { workouts, sets } = data(days);
+  return pilotProgress(trainingReview(workouts, sets, at(offset), 'first'), joined, at(offset), imported);
+};
+test('anonymous pilot observes whole calendar windows and splits same-day repeats', () => {
+  const schema = 'trail.pilot.progress.v1';
+  const early = { schema, cohort:'new', secondSession:null, secondDay:null, week4Return:null };
+  assert.deepEqual(progress([0,0,1],6),early);
+  assert.deepEqual(progress([0,0,7],7),{...early,secondSession:true,secondDay:false});
+  assert.deepEqual(progress([0,7,20,28],28),{...early,secondSession:false,secondDay:false,week4Return:false});
+  for (const date of [21,27]) {
+    assert.equal(progress([0,6,date],27).week4Return,null);
+    assert.deepEqual(progress([0,6,date],28),{...early,secondSession:true,secondDay:true,week4Return:true});
+  }
+  assert.deepEqual(progress([3,4],7),early);
+});
+test('old, imported and not-yet-started records reveal no training dates or counts', () => {
+  const schema = 'trail.pilot.progress.v1';
+  assert.deepEqual(progress([0,6,21],29,day(1)),{schema,cohort:'history'});
+  assert.deepEqual(progress([0,6,21],29,day(0),true),{schema,cohort:'history'});
+  assert.deepEqual(progress([],29),{schema,cohort:'notStarted'});
+  for(const joined of ['', '2026-02-30', day(30)]) assert.equal(progress([0],29,joined),null);
+});

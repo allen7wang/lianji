@@ -63,10 +63,13 @@ export function createStore(config: StoreConfig, connect: (key: string) => Promi
   // Store only the decision and request time. A stale SDK cache cannot undo a newer refund.
   function remember(info: CustomerInfo) {
     const timestamp = Date.parse(info.requestDate);
-    if (Number.isFinite(timestamp)) {
-      if (timestamp < knownAt) return false;
-      knownAt = timestamp;
-    } else if (knownAt !== -Infinity) return false;
+    if (!Number.isFinite(timestamp)) {
+      // An undated response cannot grant access or authorize the first checkout.
+      if (knownAt === -Infinity) latest = 'unverified';
+      return false;
+    }
+    if (timestamp < knownAt) return false;
+    knownAt = timestamp;
     latest = access(info, config);
     if (latest === 'owned') waiting = '';
     return true;
@@ -105,24 +108,27 @@ export function createStore(config: StoreConfig, connect: (key: string) => Promi
         result = await sdk.getCustomerInfo();
       }
 
+      const previousAt = knownAt;
       const fresh = remember(result);
       if (latest === 'owned') return show('owned');
       if (action === 'purchase') waiting = unconfirmed;
       if (latest === 'unverified') return show('error', unconfirmed);
       // No receipt yet does not mean Ask to Buy or a deferred Play payment was cancelled.
       if (waiting === pending) return show('error', pending);
-      if (action === 'restore' && fresh) {
-        waiting = '';
-        return show(offer ? 'available' : 'error', '此商店账号没有可恢复的买断记录。');
-      }
+      const emptyRestore = action === 'restore' && fresh;
+      // A cached empty receipt predating checkout cannot settle an uncertain payment.
+      if (emptyRestore && knownAt > previousAt) waiting = '';
       if (waiting) return show('error', waiting);
+      const notice = emptyRestore ? '此商店账号没有可恢复的买断记录。' : '';
+      if (emptyRestore && !offer) return show('error', notice);
 
+      // The previous package may have been repriced or withdrawn while restoring.
       offer = null;
       if (!await sdk.canMakePayments()) return show('error', '此设备暂不允许购买，可尝试恢复已有权益。');
       const pkg = (await sdk.getOfferings()).current?.lifetime;
       if (!pkg || !checkoutAllowed(pkg, config)) return show('error', '买断商品暂不可用，请稍后重试。');
       offer = pkg;
-      show('available');
+      show('available', notice);
     } catch (error) {
       // RevenueCat 11 PURCHASE_CANCELLED_ERROR / PAYMENT_PENDING_ERROR. Never surface raw SKU or account errors.
       const code = String((error as { code?: string } | null)?.code);

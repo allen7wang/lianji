@@ -27,15 +27,47 @@ function parse(value) {
   return { price: value.offerCNY, answer: value.choice, back: stats?.week4Return, benefit: value.benefit };
 }
 
+function progress(value) {
+  if (value?.schema !== 'trail.pilot.progress.v1') return false;
+  const fields = ['schema', 'cohort'];
+  if (value.cohort === 'history' || value.cohort === 'notStarted') return only(value, fields);
+  const results = ['secondSession', 'secondDay', 'week4Return'];
+  return value.cohort === 'new' && only(value, [...fields, ...results]) &&
+    results.every(key => value[key] === null || typeof value[key] === 'boolean') &&
+    (value.secondSession === null) === (value.secondDay === null) &&
+    (!value.secondDay || value.secondSession) &&
+    (value.week4Return === null || value.secondSession !== null);
+}
+
 export function report(values) {
   const valid = values.map(parse).filter(Boolean);
+  const pilot = values.filter(progress);
+  const current = pilot.filter(row => row.cohort === 'new');
+  const completed = key => current.filter(row => row[key] !== null);
+  const measure = key => {
+    const rows = completed(key);
+    return rate(rows.filter(row => row[key]).length, rows.length) + '，观察中 ' + (current.length - rows.length) + ' 份';
+  };
+  const count = valid.length + pilot.length;
   const lines = [
-    '# 练迹 Pro体验反馈',
+    '# 练迹试点与意愿反馈',
     '',
-    '有效 ' + valid.length + ' 份，跳过 ' + (values.length - valid.length) + ' 份。每份文件计一次，未按用户去重。',
+    '有效 ' + count + ' 份，跳过 ' + (values.length - count) + ' 份。每份文件计一次，未按用户去重。',
+    '',
+    '## 自愿复练反馈',
+    '',
+    '新学员 ' + current.length + ' 份，含旧记录 ' + pilot.filter(row => row.cohort === 'history').length +
+      ' 份，尚无有效首练 ' + pilot.filter(row => row.cohort === 'notStarted').length + ' 份。',
+    '首周第二场　' + measure('secondSession'),
+    '首周至少两天训练　' + measure('secondDay'),
+    '第 22–28 天复练　' + measure('week4Return'),
+    '各项只统计已满对应窗口的新学员文件。同日多场仅算一天。旧版问卷无试点起点，独立列示。',
+    '',
+    '## Pro 意愿问卷',
+    '',
     '自愿反馈有选择偏差。购买意愿仅统计明确作答的样本，不能代表实际购买转化。第四周回访仅统计自愿附上且观察满四周的反馈。无分母时显示 —。',
     '',
-    '| 试价 | 反馈 | ' + choices.join(' | ') + ' | 正向意愿 | 第四周回访 |',
+    '| 试价 | 反馈 | ' + choices.join(' | ') + ' | 正向意愿 | 问卷附带第四周回访 |',
     '| --- | ---: | ---: | ---: | ---: | ---: | ---: |',
   ];
   for (const price of prices) {

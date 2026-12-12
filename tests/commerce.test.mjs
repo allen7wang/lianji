@@ -189,3 +189,40 @@ test('stale refresh or out-of-order callback cannot undo approval or refund', as
   await store.refresh();
   assert.notEqual(state().status, 'owned');
 });
+
+test('invalid receipt times cannot unlock or authorize checkout on startup', async () => {
+  for (const rights of [entitlement, null]) {
+    const { store, sdk, state, calls } = setup();
+    sdk.getCustomerInfo = async () => ({ ...info(rights), requestDate: 'invalid' });
+    await store.refresh(); await store.purchase();
+    assert.equal(state().status, 'error');
+    assert.equal(state().canRestore, true);
+    assert.deepEqual(calls, ['init']);
+    sdk.restorePurchases = async () => info(entitlement, 'VERIFIED', 2);
+    await store.restore();
+    assert.equal(state().status, 'owned');
+  }
+});
+
+test('empty restore must not reuse the previous price after a product is withdrawn', async () => {
+  const { store, sdk, state, calls } = setup();
+  await store.refresh();
+  sdk.restorePurchases = async () => { calls.push('restore'); return info(null, 'VERIFIED', 2); };
+  sdk.getOfferings = async () => ({ current: null });
+  await store.restore(); await store.purchase();
+  assert.equal(state().status, 'error');
+  assert.equal(state().price, '');
+  assert.equal(state().canRestore, true);
+  assert.deepEqual(calls, ['init', 'restore']);
+});
+
+test('stale restore after uncertain purchase cannot re-enable payment', async () => {
+  const { store, sdk, state, calls } = setup();
+  sdk.purchasePackage = async () => { calls.push('pay'); throw { code: '6' }; };
+  sdk.restorePurchases = async () => info();
+  await store.refresh(); await store.purchase(); await store.restore(); await store.purchase();
+  assert.equal(state().status, 'error');
+  assert.deepEqual(calls, ['init', 'pay']);
+  sdk.emit(info(entitlement, 'VERIFIED', 2));
+  assert.equal(state().status, 'owned');
+});

@@ -8,6 +8,7 @@ import { trainingReview, type ReviewPeriod } from '@/lib/training-review';
 import { useTrainingDate } from '@/lib/use-training-date';
 import { Button, Card, Empty, Header, Metric, Page, SectionTitle, Segmented, Txt } from '@/ui/components';
 import { useTheme } from '@/ui/theme';
+import { PilotProgress } from '@/ui/pilot-progress';
 import WorkoutCardCanvas from '@/ui/workout-card-canvas';
 
 const periods = [{ value: 'recent', label: '最近 28 天' }, { value: 'first', label: '首练起 28 天' }] as const;
@@ -18,7 +19,8 @@ export default function TrainingReview() {
   const { ready } = useLibrary();
   const { workouts, sets } = useHistory();
   const today = useTrainingDate();
-  const report = useMemo(() => trainingReview(workouts, sets, today, period), [workouts, sets, today, period]);
+  const first = useMemo(() => trainingReview(workouts, sets, today, 'first'), [workouts, sets, today]);
+  const report = useMemo(() => period === 'first' ? first : trainingReview(workouts, sets, today, period), [workouts, sets, today, period, first]);
   const { c } = useTheme();
   const { status } = useTrailPro();
   const access = status === 'preview' || status === 'owned';
@@ -71,5 +73,6 @@ export default function TrainingReview() {
         {status !== 'owned' && <Button label={status === 'preview' ? '反馈 Pro 体验' : '查看 Pro 与恢复购买'} variant="secondary" onPress={() => router.push('/pro-survey')} />}
         <Button label="安排下次训练" icon="calendar-outline" onPress={() => router.push('/training-schedule')} />
       </>}
+    {ready && status === 'preview' && <PilotProgress first={first} today={today} />}
   </Page>;
 }

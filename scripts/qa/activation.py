@@ -83,6 +83,26 @@ def check(browser, url, width, height, mode):
         image = download.value.path().read_bytes()
         assert image.startswith(bytes.fromhex("89504e470d0a1a0a"))
         (OUT / f"card-{width}.png").write_bytes(image)
+        tap("自愿反馈复练情况")
+        field = page.get_by_label("参加试点的日期", exact=True)
+        field.fill("2099-12-31")
+        see("不能晚于今天")
+        field.fill(page.evaluate("new Date().toLocaleDateString('sv-SE')"))
+        see("新学员 · 首周第二次训练")
+        with page.expect_download() as pilot:
+            tap("下载复练反馈")
+        assert json.loads(pilot.value.path().read_text(encoding="utf-8")) == dict(
+            schema="trail.pilot.progress.v1", cohort="new",
+            secondSession=None, secondDay=None, week4Return=None)
+        page.get_by_label("曾导入或补记旧训练", exact=True).tap()
+        with page.expect_download() as old:
+            tap("下载复练反馈")
+        assert json.loads(old.value.path().read_text(encoding="utf-8")) == dict(
+            schema="trail.pilot.progress.v1", cohort="history")
+        tap("清空并关闭")
+        tap("自愿反馈复练情况")
+        assert not field.input_value()
+        tap("清空并关闭")
         tap("反馈 Pro 体验")
         see("拟议买断价 ¥68")
         snapshot("pro")

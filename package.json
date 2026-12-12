@@ -1,6 +1,6 @@
 {
   "name": "lianji",
-  "version": "3.8.0",
+  "version": "3.9.0",
   "main": "expo-router/entry",
   "dependencies": {
     "@expo/metro-runtime": "~57.0.16",
@@ -47,8 +47,9 @@
     "web": "expo start --web",
     "typecheck": "tsc --noEmit",
     "lint": "expo lint",
+    "check:release": "node scripts/release-check.mjs",
     "test:templates": "node scripts/verify-plan-templates.mjs",
-    "test": "node --test tests/activation.test.mjs tests/pilot-report.test.mjs tests/commerce.test.mjs tests/web-transaction.test.mjs tests/account-validator.test.mjs && node scripts/verify-plan-templates.mjs"
+    "test": "node --test tests/activation.test.mjs tests/release-check.test.mjs tests/pilot-report.test.mjs tests/commerce.test.mjs tests/web-transaction.test.mjs tests/account-validator.test.mjs && node scripts/verify-plan-templates.mjs"
   },
   "private": true
 }
