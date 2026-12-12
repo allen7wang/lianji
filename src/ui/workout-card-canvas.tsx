@@ -2,6 +2,7 @@
 
 import type { DOMProps } from 'expo/dom';
 import { useCallback, useRef, useState } from 'react';
+import type { ReviewCard } from '@/lib/training-review';
 import type { WorkoutCard } from '@/lib/workout-card';
 
 const width = 960;
@@ -9,6 +10,35 @@ const ink = '#151515';
 const muted = '#5e5951';
 const accent = '#ff5a1f';
 const font = 'system-ui, "PingFang SC", "Noto Sans CJK SC", sans-serif';
+
+function drawReview(canvas: HTMLCanvasElement, card: ReviewCard) {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('此设备无法生成图片。');
+  canvas.width = width;
+  canvas.height = 740;
+  const text = (label: string, x: number, y: number, size: number, color = ink) => {
+    ctx.fillStyle = color;
+    ctx.font = '700 ' + size + 'px ' + font;
+    ctx.fillText(label, x, y);
+  };
+  ctx.fillStyle = '#f4f2ee';
+  ctx.fillRect(0, 0, width, 740);
+  ctx.fillStyle = ink;
+  ctx.fillRect(0, 0, width, 264);
+  text('练迹  /  TRAIL', 56, 77, 34, accent);
+  text(card.title, 56, 178, 64, '#ffffff');
+  text(card.days + ' 天', 674, 178, 68, '#ffffff');
+  text('累计 ' + card.sessions + ' 场训练 · ' + card.sets + ' 个正式组', 56, 348, 38);
+  card.weeks.forEach((week, i) => {
+    const y = 430 + 78 * i;
+    text('W' + (i + 1), 56, y, 32, muted);
+    for (let n = 0; n < 7; n++) {
+      ctx.fillStyle = n < week.activeDays ? accent : n < week.observed ? '#d3cdc3' : '#e9e6df';
+      ctx.fillRect(155 + 66 * n, y - 29, 57, 32);
+    }
+    text(week.observed ? week.activeDays + ' 天 · ' + week.sets + ' 组' : '暂无数据', 651, y, 31);
+  });
+}
 
 function draw(canvas: HTMLCanvasElement, card: WorkoutCard) {
   const ctx = canvas.getContext('2d');
@@ -61,7 +91,7 @@ function draw(canvas: HTMLCanvasElement, card: WorkoutCard) {
 }
 
 export default function WorkoutCardCanvas({ card, onSave, web }: {
-  card: WorkoutCard; onSave: (png: string) => Promise<void>; web: boolean; dom?: DOMProps;
+  card: WorkoutCard | ReviewCard; onSave: (png: string) => Promise<void>; web: boolean; dom?: DOMProps;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const inFlight = useRef(false);
@@ -72,7 +102,8 @@ export default function WorkoutCardCanvas({ card, onSave, web }: {
     canvas.current = node;
     if (!node) return;
     try {
-      draw(node, card);
+      if ('kind' in card) drawReview(node, card);
+      else draw(node, card);
       setReady(true);
       setStatus('');
     } catch {
@@ -97,7 +128,9 @@ export default function WorkoutCardCanvas({ card, onSave, web }: {
       setBusy(false);
     }
   }
-  const description = [card.title, card.day, card.duration, `工作组 ${card.workingSets} 组`, `容量 ${card.volume}`,
+  const description = 'kind' in card
+    ? [card.title, card.days + '天', card.sessions + '次', card.sets + '组', ...card.weeks.map((w,i) => '第' + (i+1) + '周' + w.activeDays + '天')].join('，')
+    : [card.title, card.day, card.duration, `工作组 ${card.workingSets} 组`, `容量 ${card.volume}`,
     card.timedSeconds ? `计时 ${card.timedSeconds} 秒` : `${card.exerciseCount} 个动作`,
     ...card.rows.map(row => [row.name, `${row.sets} 组`, row.reps && `${row.reps} 次`, row.seconds && `${row.seconds} 秒`].filter(Boolean).join(' ')),
     card.omitted && `另有 ${card.omitted} 个动作计入总数`].filter(Boolean).join('，');

@@ -72,6 +72,7 @@ export default function Plans() {
       <IconButton icon="calendar-outline" label="训练安排" onPress={() => router.push('/training-schedule')} />
       <IconButton icon="add" label="创建计划" onPress={() => router.push('/plan-editor')} />
     </View>} />
+    <Button label="定制首周训练" icon="sparkles-outline" variant="primary" onPress={() => router.push({ pathname: '/program-builder', params: { mode: 'starter' } })} />
     <Button label="按目标编排训练" icon="calendar-outline" variant="secondary" onPress={() => router.push('/program-builder')} />
     <Button label="挑选单次训练" icon="play-outline" variant="secondary" onPress={() => router.push({ pathname: '/program-builder', params: { mode: 'single' } })} />
     <View style={{ flexDirection: 'row', gap: 10 }}><Badge label={`我的计划 ${plans.length}`} active={tab === 'my'} onPress={() => setTab('my')} /><Badge label={`计划模板 · ${trainingPrograms.length} 套`} active={tab === 'templates'} onPress={() => setTab('templates')} /></View>
