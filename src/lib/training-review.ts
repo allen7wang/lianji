@@ -1,4 +1,5 @@
 import { localDayKey, plusDays } from './training-progress';
+import { completedScheduleKeys, scheduleKey, scheduleStatus, type ScheduledTraining } from './training-schedule';
 import { isWarmup, type Workout, type WorkoutSet } from './types';
 
 export type ReviewPeriod = 'first' | 'recent';
@@ -11,8 +12,9 @@ export type ReviewCard = {
   weeks: { activeDays: number; sets: number; observed: number }[];
 };
 
-type Counts = { sessions: number; sets: number };
-const empty = (): Counts => ({ sessions: 0, sets: 0 });
+type Session = Pick<Workout, 'id' | 'name' | 'startedAt'> & { sets: number };
+type Counts = { sessions: number; sets: number; entries: Session[] };
+const empty = (): Counts => ({ sessions: 0, sets: 0, entries: [] });
 
 // Calendar arithmetic stays local across clock changes. Include one session only once.
 export function trainingReview(workouts: Workout[], sets: WorkoutSet[], today: Date, period: ReviewPeriod) {
@@ -32,12 +34,14 @@ export function trainingReview(workouts: Workout[], sets: WorkoutSet[], today: D
     if (date > current || localDayKey(new Date(w.endedAt)) > current) continue;
     working.delete(w.id);
     const record = records.get(date) ?? empty();
+    record.entries.push({ id: w.id, name: w.name, startedAt: w.startedAt, sets: n });
     record.sessions++;
     record.sets += n;
     records.set(date, record);
     if (!first || first > date) first = date;
   }
   if (!first) return null;
+  for (const row of records.values()) row.entries.sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
   const firstDate = new Date(first + 'T12:00:00');
   const start = period === 'first' ? firstDate : plusDays(today, -27);
   function windowAt(anchor: Date) {
@@ -90,4 +94,29 @@ export function surveyResponse(price: number, choice: typeof surveyChoices[numbe
       firstFourWeeks: { activeDays: summary.weeks.map(w => w.observed ? w.activeDays : null), week4Return: summary.fourthWeek },
     } : {}),
   };
+}
+
+type Review = NonNullable<ReturnType<typeof trainingReview>>;
+
+// Use the calendar's completion rules, independently from the formal-set grid.
+export function reviewSchedule(report: Review, schedule: ScheduledTraining[], workouts: Workout[], sets: WorkoutSet[], today: Date) {
+  const current = localDayKey(today);
+  const done = completedScheduleKeys(workouts, sets);
+  const unique = new Map(schedule.filter(e => e.day >= report.from && e.day <= report.to).map(e => [scheduleKey(e), e]));
+  const items = Array.from(unique.values(), e => ({ ...e, status: scheduleStatus(e, current, done) }))
+    .sort((a, b) => a.day.localeCompare(b.day));
+  return {
+    items,
+    missed: items.filter(e => e.status === '已错过').length,
+    completed: items.filter(e => e.status === '已完成').length,
+    upcoming: items.filter(e => e.status === '待训练' || e.status === '已安排').length,
+  };
+}
+
+// Export only fixed labels, generated dates and counts. Never include free text or IDs.
+export function reviewCsv(report: Review) {
+  const rows = report.weeks.flatMap(week => week.days.map(day => [
+    day.date, day.observed ? '已观察' : '观察期外', day.observed ? day.sessions : '', day.observed ? day.sets : '',
+  ].join(',')));
+  return '\uFEFF日期,状态,训练场次,正式组数\r\n' + rows.join('\r\n') + '\r\n';
 }
