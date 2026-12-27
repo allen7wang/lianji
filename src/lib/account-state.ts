@@ -43,7 +43,8 @@ function validTimer(value: unknown, backup: BackupFile): AccountTimer | null {
 
 export async function exportAccountState(db: SQLiteDatabase): Promise<AccountState> {
   const backup = stableBackup(await exportBackup(db));
-  const rows = await db.getAllAsync<SnapshotInfo & { payload: string }>('SELECT id, createdAt, reason, payload FROM backup_snapshots ORDER BY createdAt, rowid');
+  // Hydration inserts in array order, so preserve the undo stack even after a clock correction.
+  const rows = await db.getAllAsync<SnapshotInfo & { payload: string }>('SELECT id, createdAt, reason, payload FROM backup_snapshots ORDER BY rowid');
   const snapshots = rows.map(row => ({ id: row.id, createdAt: row.createdAt, reason: row.reason, backup: stableBackup(parseBackup(row.payload)) }));
   const device = await readDeviceSettings(db);
   return { backup, snapshots, device: { ...device, healthSync: false }, timer: validTimer(await readDeviceValue(db, 'activeTimer'), backup) };

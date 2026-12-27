@@ -20,6 +20,10 @@ function validatePatch(patch: SetPatch) {
   if (patch.rpe !== undefined && patch.rpe !== null && !isRpe(patch.rpe)) throw new Error('RPE 需为 5–10，步长 0.5。');
 }
 
+function validateCompletedTarget(reps: number) {
+  if (reps <= 0) throw new Error('已完成的组需要填写大于 0 的次数或秒数。');
+}
+
 async function activeSet(db: SQLiteDatabase, setId: string) {
   const set = await db.getFirstAsync<WorkoutSet>(`
     SELECT workout_sets.* FROM workout_sets JOIN workouts ON workouts.id = workout_sets.workoutId
@@ -123,7 +127,7 @@ export async function editFinishedWorkout(db: SQLiteDatabase, workoutId: string,
         throw new Error('次数或秒数需为 0–1000 的整数。');
       }
       if (set.completed !== 0 && set.completed !== 1) throw new Error('组的完成状态无效。');
-      if (set.completed && set.reps <= 0) throw new Error('已完成的组需要填写大于 0 的次数或秒数。');
+      if (set.completed) validateCompletedTarget(set.reps);
       const rpe = set.rpe === undefined ? original.rpe ?? null : set.rpe;
       if (rpe !== null && !isRpe(rpe)) throw new Error('RPE 需为 5–10，步长 0.5。');
       if (weightChanged || targetChanged || set.completed !== original.completed || rpe !== (original.rpe ?? null)) changedSets.push({ ...set, rpe });
@@ -250,23 +254,23 @@ export async function appendWorkoutSet(db: SQLiteDatabase, workoutId: string, ex
   await withWriteTransaction(db, async transaction => {
     const workout = await transaction.getFirstAsync<{ id: string }>('SELECT id FROM workouts WHERE id = ? AND endedAt IS NULL', workoutId);
     if (!workout) throw new Error('只能在进行中的训练里添加组数。');
-    const sets = await transaction.getAllAsync<WorkoutSet>('SELECT * FROM workout_sets WHERE workoutId = ? AND exerciseId = ? ORDER BY setNumber', workoutId, exerciseId);
-    if (!sets.length) throw new Error('这个动作已变更，请重新查看训练。');
+    const sets = await transaction.getAllAsync<WorkoutSet>('SELECT * FROM workout_sets WHERE workoutId = ? AND exerciseId = ? ORDER BY sortOrder, setNumber, id', workoutId, exerciseId);
+    const last = sets.at(-1);
+    if (!last) throw new Error('这个动作已变更，请重新查看训练。');
     const working = sets.filter(set => !isWarmup(set));
-    const template = working.at(-1) ?? sets.at(-1)!;
+    const template = working.at(-1) ?? last;
+    const nextNumber = sets.reduce((max, set) => Math.max(max, set.setNumber), 0) + 1;
+    // Moving an exercise gives each row its own sortOrder. Anchor placement separately from the target.
     if (kind === 'working') {
-      await createWorkoutSet(transaction, workoutId, { ...template, kind }, sets.at(-1)!.setNumber + 1);
+      await createWorkoutSet(transaction, workoutId, { ...template, sortOrder: last.sortOrder, kind }, nextNumber);
       return;
     }
-    // Warm-ups go after existing warm-ups and before working sets, at about half the load.
-    const warmups = sets.filter(isWarmup);
-    const number = warmups.length ? warmups.at(-1)!.setNumber + 1 : sets[0].setNumber;
+    const firstWorking = working[0];
+    const number = firstWorking?.setNumber ?? nextNumber;
     const weight = template.unit === 'seconds' ? template.weight : Math.round(template.weight * 0.5 / 2.5) * 2.5;
-    // Shift from the end so the (workoutId, setNumber) order never collides mid-update.
-    for (const set of [...sets].reverse()) {
-      if (set.setNumber >= number) await transaction.runAsync('UPDATE workout_sets SET setNumber = ? WHERE id = ?', set.setNumber + 1, set.id);
-    }
-    await createWorkoutSet(transaction, workoutId, { ...template, weight, kind }, number);
+    await transaction.runAsync(`UPDATE workout_sets SET setNumber = setNumber + 1
+      WHERE workoutId = ? AND exerciseId = ? AND setNumber >= ?`, workoutId, exerciseId, number);
+    await createWorkoutSet(transaction, workoutId, { ...template, sortOrder: firstWorking?.sortOrder ?? last.sortOrder, weight, kind }, number);
   });
 }
 
@@ -275,7 +279,8 @@ export async function updateWorkoutSet(db: SQLiteDatabase, setId: string, patch:
   const fields = (['weight', 'reps', 'completed', 'rpe'] as const).filter(key => patch[key] !== undefined);
   if (!fields.length) return;
   await withWriteTransaction(db, async transaction => {
-    await activeSet(transaction, setId);
+    const set = await activeSet(transaction, setId);
+    if (patch.completed ?? set.completed) validateCompletedTarget(patch.reps ?? set.reps);
     await transaction.runAsync(`UPDATE workout_sets SET ${fields.map(key => `${key} = ?`).join(', ')} WHERE id = ?`, ...fields.map(key => patch[key] ?? null), setId);
   });
 }
@@ -295,6 +300,16 @@ export async function deleteWorkoutSet(db: SQLiteDatabase, setId: string) {
   });
 }
 
+export async function removeWorkout(db: SQLiteDatabase, workoutId: string, state: 'active' | 'finished') {
+  await withWriteTransaction(db, async transaction => {
+    const deleted = await transaction.runAsync(state === 'active'
+      ? 'DELETE FROM workouts WHERE id = ? AND endedAt IS NULL'
+      : 'DELETE FROM workouts WHERE id = ? AND endedAt IS NOT NULL', workoutId);
+    // Native exclusive transactions use a new connection that may not inherit foreign_keys = ON.
+    if (deleted.changes) await transaction.runAsync('DELETE FROM workout_sets WHERE workoutId = ?', workoutId);
+  });
+}
+
 /** Fills the load into every unfinished working set of one exercise. */
 export async function applyWorkoutWeight(db: SQLiteDatabase, workoutId: string, exerciseId: string, weight: number) {
   validatePatch({ weight });
@@ -311,11 +326,12 @@ export async function applyWorkoutWeight(db: SQLiteDatabase, workoutId: string, 
 
 export async function finishActiveWorkout(db: SQLiteDatabase, workoutId: string, note: string) {
   await withWriteTransaction(db, async transaction => {
-    const done = await transaction.getFirstAsync<{ count: number }>(`
-      SELECT COUNT(*) AS count FROM workout_sets JOIN workouts ON workouts.id = workout_sets.workoutId
+    const done = await transaction.getFirstAsync<{ minReps: number | null }>(`
+      SELECT MIN(workout_sets.reps) AS minReps FROM workout_sets JOIN workouts ON workouts.id = workout_sets.workoutId
       WHERE workouts.id = ? AND workouts.endedAt IS NULL AND workout_sets.completed = 1
     `, workoutId);
-    if (!done?.count) throw new Error('至少完成一组训练后再结束。');
+    if (done?.minReps == null) throw new Error('至少完成一组训练后再结束。');
+    validateCompletedTarget(done.minReps);
     await transaction.runAsync('UPDATE workouts SET endedAt = ?, note = ? WHERE id = ? AND endedAt IS NULL', new Date().toISOString(), note.trim(), workoutId);
   });
 }

@@ -66,6 +66,7 @@ function HistoryEditor({ workout, sets }: { workout: Workout; sets: WorkoutSet[]
     if (group) group.push(set);
     else groups.set(set.exerciseId, [set]);
   }
+  const ordinals = new Map([...groups.values()].flatMap(items => [...setOrdinals(items)]));
   const exerciseNames = new Map(exercises.map(exercise => [exercise.id, exercise.name]));
 
   const back = useCallback(() => {
@@ -94,7 +95,7 @@ function HistoryEditor({ workout, sets }: { workout: Workout; sets: WorkoutSet[]
     const nextSets = [];
     for (const set of original.sets) {
       const values = draft[set.id];
-      const group = `「${exerciseNames.get(set.exerciseId) ?? '未知动作'}」第 ${set.setNumber} 组`;
+      const group = `「${exerciseNames.get(set.exerciseId) ?? '未知动作'}」${setTitle(ordinals.get(set.id))}`;
       const unit = set.unit === 'seconds' ? '秒' : '次';
       const weight = values.weight === formatWeightValue(set.weight, weightUnit) ? set.weight : parseWeightInput(values.weight, weightUnit);
       const reps = readValue(values.target, set.reps, true, 1000);
@@ -132,7 +133,6 @@ function HistoryEditor({ workout, sets }: { workout: Workout; sets: WorkoutSet[]
         {original.sets.length === 0 ? <Empty icon="barbell-outline" title="这条记录没有训练组" subtitle="保留至少一组已完成的训练才可保存修改。" /> : null}
         {[...groups].map(([exerciseId, items]) => {
           const exerciseName = exerciseNames.get(exerciseId) ?? '未知动作';
-          const ordinals = setOrdinals(items);
           return <Card key={exerciseId} style={styles.card}>
             <Text style={styles.exercise} accessibilityRole="header">{exerciseName}</Text>
             {items.map(set => {

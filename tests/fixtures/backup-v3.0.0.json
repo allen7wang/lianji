@@ -1,0 +1,36 @@
+{
+  "app": "lianji",
+  "version": 1,
+  "exportedAt": "2026-11-21T09:00:00.000Z",
+  "tables": {
+    "exercises": [
+      {"id": "plank", "name": "平板支撑", "muscle": "核心", "equipment": "自重", "isCustom": 0},
+      {"id": "test-press", "name": "合成推举", "muscle": "肩", "equipment": "杠铃", "isCustom": 1}
+    ],
+    "plans": [
+      {"id": "p", "name": "合成计划", "note": "先推举，再支撑", "createdAt": "2026-11-20T01:00:00.000Z"}
+    ],
+    "plan_items": [
+      {"id": "hold", "planId": "p", "exerciseId": "plank", "sortOrder": 1, "sets": 1, "reps": 35, "weight": 0, "unit": "seconds", "restSeconds": 0},
+      {"id": "press", "planId": "p", "exerciseId": "test-press", "sortOrder": 0, "sets": 2, "reps": 5, "weight": 45.3592, "unit": "reps", "restSeconds": 75}
+    ],
+    "workouts": [
+      {"id": "w", "planId": "p", "name": "合成训练", "startedAt": "2026-11-21T08:00:00.000Z", "endedAt": "2026-11-21T08:30:00.000Z", "note": "测试 · 第一次"}
+    ],
+    "workout_sets": [
+      {"id": "timed", "workoutId": "w", "exerciseId": "plank", "sortOrder": 1, "setNumber": 1, "weight": 0, "reps": 35, "completed": 1, "unit": "seconds", "restSeconds": 0, "kind": "working", "rpe": null},
+      {"id": "main", "workoutId": "w", "exerciseId": "test-press", "sortOrder": 0, "setNumber": 2, "weight": 45.3592, "reps": 5, "completed": 1, "unit": "reps", "restSeconds": 75, "kind": "working", "rpe": 8.5},
+      {"id": "warm", "workoutId": "w", "exerciseId": "test-press", "sortOrder": 0, "setNumber": 1, "weight": 20, "reps": 8, "completed": 1, "unit": "reps", "restSeconds": 30, "kind": "warmup", "rpe": null}
+    ],
+    "body_entries": [
+      {"id": "b", "recordedAt": "2026-11-21T07:30:00.000Z", "weight": 68.25, "bodyFat": 19.5}
+    ],
+    "food_entries": [
+      {"id": "f", "loggedAt": "2026-11-21T06:00:00.000Z", "meal": "早餐", "name": "合成餐", "portion": "1 份", "calories": 185, "protein": 12.5, "carbs": 18, "fat": 7}
+    ]
+  },
+  "weeklyGoal": 4,
+  "schedule": [{"day": "2026-11-21", "planId": "p"}],
+  "favoritePlanIds": ["p"],
+  "preferences": {"weightUnit": "lb", "calorieGoal": 2100, "proteinGoal": 130}
+}

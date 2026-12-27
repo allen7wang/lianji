@@ -86,7 +86,15 @@ function validatePreferences(preferences: unknown) {
 type Row = Record<string, unknown>;
 const fail = (table: string, field: string): never => { throw new Error(`备份内容已损坏：${table} 中的 ${field} 无效。`); };
 const text = (row: Row, table: string, field: string) => { if (typeof row[field] !== 'string') fail(table, field); };
-const date = (row: Row, table: string, field: string) => { if (typeof row[field] !== 'string' || !Number.isFinite(Date.parse(row[field] as string))) fail(table, field); };
+// Legacy rows may contain just a day. Validate the written day before any timezone conversion.
+const isoDate = /^(\d{4}-\d{2}-\d{2})(?:T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)?)?$/;
+const date = (row: Row, table: string, field: string) => {
+  const value = row[field];
+  if (typeof value !== 'string') return fail(table, field);
+  // Validate legacy ±HHMM as ±HH:MM across JS engines, preserving the original snapshot text.
+  const normalized = value.replace(/([+-]\d{2})(\d{2})$/, '$1:$2');
+  if (!isScheduleDay(isoDate.exec(normalized)?.[1]) || !Number.isFinite(Date.parse(normalized))) fail(table, field);
+};
 // Imports reject wrong types, not legacy values above today's input limits.
 const number = (row: Row, table: string, field: string) => {
   const value = row[field];
@@ -188,9 +196,14 @@ export function parseBackup(text: string): BackupFile {
   } catch {
     throw new Error('备份文件不是有效的 JSON。');
   }
+  return validateBackup(data);
+}
+
+function validateBackup(data: unknown): BackupFile {
   const backup = data as Partial<BackupFile> | null;
   if (backup?.app !== 'lianji' || !backup.tables) throw new Error('这不是练迹的备份文件。');
   if (backup.version !== BACKUP_VERSION) throw new Error(`备份版本（${backup.version}）与当前应用（${BACKUP_VERSION}）不兼容。`);
+  date(backup, 'backup', 'exportedAt');
   if (backup.weeklyGoal !== undefined && !isWeeklyGoal(backup.weeklyGoal)) throw new Error('备份中的每周训练目标无效。');
   for (const table of TABLES) {
     const rows = backup.tables[table];
@@ -220,9 +233,16 @@ async function insertWorkoutSet(db: SQLiteDatabase, set: WorkoutSet, setId = set
 
 async function saveSnapshot(db: SQLiteDatabase, reason: RestoreMode) {
   const payload = JSON.stringify(await exportBackup(db));
+  // Use the exact payload and parser undoLastImport will use, before inserting or pruning snapshots.
+  try {
+    parseBackup(payload);
+  } catch (error) {
+    throw new Error(`当前数据无法生成可恢复的快照，已取消导入。${error instanceof Error ? error.message : ''}`);
+  }
   await db.runAsync('INSERT INTO backup_snapshots (id, createdAt, reason, payload) VALUES (?, ?, ?, ?)', newId(), new Date().toISOString(), reason, payload);
+  // Snapshots are appended in import order. The device clock can move backwards between imports.
   await db.runAsync(`DELETE FROM backup_snapshots WHERE id NOT IN (
-    SELECT id FROM backup_snapshots ORDER BY createdAt DESC, rowid DESC LIMIT ${SNAPSHOT_LIMIT}
+    SELECT id FROM backup_snapshots ORDER BY rowid DESC LIMIT ${SNAPSHOT_LIMIT}
   )`);
 }
 
@@ -261,9 +281,7 @@ async function replaceAll(transaction: SQLiteDatabase, backup: BackupFile) {
 
 /** Replaces all local data with the backup. A snapshot of the current data is kept for undo. */
 export async function importBackup(db: SQLiteDatabase, backup: BackupFile, { snapshot = true } = {}): Promise<void> {
-  validateSchedule(backup.schedule, backup.tables.plans);
-  validateFavoritePlanIds(backup.favoritePlanIds, backup.tables.plans);
-  validatePreferences(backup.preferences);
+  validateBackup(backup);
   await withWriteTransaction(db, async transaction => {
     if (snapshot) await saveSnapshot(transaction, 'replace');
     await replaceAll(transaction, backup);
@@ -272,9 +290,7 @@ export async function importBackup(db: SQLiteDatabase, backup: BackupFile, { sna
 
 /** Adds records this device does not have yet. Existing records always keep the local version. */
 export async function mergeBackup(db: SQLiteDatabase, backup: BackupFile): Promise<MergeSummary> {
-  validateSchedule(backup.schedule, backup.tables.plans);
-  validateFavoritePlanIds(backup.favoritePlanIds, backup.tables.plans);
-  validatePreferences(backup.preferences);
+  validateBackup(backup);
   const summary: MergeSummary = { exercises: 0, plans: 0, workouts: 0, bodyEntries: 0, foodEntries: 0, schedule: 0, favorites: 0 };
   await withWriteTransaction(db, async transaction => {
     await saveSnapshot(transaction, 'merge');
@@ -377,13 +393,13 @@ export function mergeSummaryLabel(summary: MergeSummary) {
 }
 
 export async function latestSnapshot(db: SQLiteDatabase): Promise<SnapshotInfo | null> {
-  return db.getFirstAsync<SnapshotInfo>('SELECT id, createdAt, reason FROM backup_snapshots ORDER BY createdAt DESC, rowid DESC LIMIT 1');
+  return db.getFirstAsync<SnapshotInfo>('SELECT id, createdAt, reason FROM backup_snapshots ORDER BY rowid DESC LIMIT 1');
 }
 
 /** Restores the data from before the most recent import and discards that snapshot. */
 export async function undoLastImport(db: SQLiteDatabase) {
   await withWriteTransaction(db, async transaction => {
-    const snapshot = await transaction.getFirstAsync<{ id: string; payload: string }>('SELECT id, payload FROM backup_snapshots ORDER BY createdAt DESC, rowid DESC LIMIT 1');
+    const snapshot = await transaction.getFirstAsync<{ id: string; payload: string }>('SELECT id, payload FROM backup_snapshots ORDER BY rowid DESC LIMIT 1');
     if (!snapshot) throw new Error('没有可以撤销的导入。');
     await replaceAll(transaction, parseBackup(snapshot.payload));
     await transaction.runAsync('DELETE FROM backup_snapshots WHERE id = ?', snapshot.id);

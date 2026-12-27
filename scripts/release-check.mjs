@@ -9,6 +9,7 @@ const previewCert = 'fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b83326675910
 const json = file => JSON.parse(readFileSync(file, 'utf8'));
 const check = (condition, message) => { if (!condition) throw new Error(message); };
 const cleanFingerprint = value => (value || '').replace(/:/g, '').toLowerCase();
+const validVersionCode = code => Number.isSafeInteger(code) && code > 0;
 
 export function checkConfig(mode, env, app, pkg, lock) {
   check(['preview', 'upgrade', 'android-store', 'ios-store'].includes(mode), '请选择 preview、upgrade、android-store 或 ios-store。');
@@ -49,10 +50,12 @@ function apk(file) {
 }
 
 export function checkAndroid(app, candidate, previous, expected) {
-  check(candidate.id === appId && candidate.code === app.android.versionCode && candidate.version === app.version,
+  check(candidate?.id === appId && candidate.code === app.android.versionCode && candidate.version === app.version,
     '新 APK 标识、版本名或构建号与源码不一致。');
+  check(candidate.cert, '新 APK 缺少签名指纹。');
   if (previous) {
-    check(previous.id === candidate.id && previous.cert === candidate.cert && previous.code < candidate.code,
+    check(previous.id === candidate.id && previous.cert === candidate.cert &&
+      validVersionCode(previous.code) && validVersionCode(candidate.code) && previous.code < candidate.code,
       '不可直接覆盖升级，请检查包名、同签名及递增构建号。不要卸载旧版。');
     check(candidate.cert === previewCert, '预览包未使用 3.0 以来的模板证书。');
   } else {

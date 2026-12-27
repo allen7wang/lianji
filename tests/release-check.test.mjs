@@ -24,9 +24,31 @@ test('release modes reject cross-platform, incomplete and inconsistent inputs wi
 });
 test('Android upgrade requires exact identity, source build and increasing version', () => {
   checkAndroid(expo,preview,old);
-  for(const patch of [{code:preview.code},{id:'different'},{cert:'0'.repeat(64)}])
+  for(const patch of [{code:preview.code},{code:preview.code + 1},{id:'different'},{cert:'0'.repeat(64)}])
     assert.throws(()=>checkAndroid(expo,preview,{...old,...patch}));
   assert.throws(()=>checkAndroid(expo,{...preview,version:'3.8.0'},old));
+  assert.throws(() => checkAndroid(expo, {...preview, code:preview.code + 1}, old), /与源码不一致/);
+});
+test('Android upgrade rejects missing metadata and matching but untrusted signers', () => {
+  assert.throws(() => checkAndroid(expo, undefined, old), /新 APK/);
+  assert.throws(() => checkAndroid(expo, {...preview, debug:false, cert:''}, undefined), /签名指纹/);
+  for (const field of ['id', 'cert', 'code']) {
+    assert.throws(() => checkAndroid(expo, preview, {...old, [field]:undefined}), /不可直接覆盖升级/, `missing old ${field}`);
+    assert.throws(() => checkAndroid(expo, {...preview, [field]:undefined}, old), /新 APK/, `missing new ${field}`);
+  }
+  const cert = 'a'.repeat(64);
+  assert.throws(() => checkAndroid(expo, {...preview, cert}, {...old, cert}), /模板证书/);
+});
+test('Android upgrade never coerces an invalid previous versionCode to a lower number', () => {
+  for (const code of [null, '', '19', false, 0, -1, 19.5]) {
+    assert.throws(() => checkAndroid(expo, preview, {...old, code}), `old code ${JSON.stringify(code)}`);
+  }
+});
+test('Android upgrade requires a numeric, safe candidate versionCode even when it matches the source', () => {
+  for (const code of ['30', 30.5, Number.MAX_SAFE_INTEGER + 1]) {
+    const app = {...expo, android:{...expo.android, versionCode:code}};
+    assert.throws(() => checkAndroid(app, {...preview, code}, old), `new code ${JSON.stringify(code)}`);
+  }
 });
 test('store APK cannot reuse a template, a mismatched signer or missing billing permission', () => {
   const apk = {...preview,debug:false,cert:'a'.repeat(64)};

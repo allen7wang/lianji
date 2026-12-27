@@ -1,13 +1,29 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 const output = mkdtempSync(join(tmpdir(), 'lianji-account-test-'));
 let initial;
-const run = (command, state) => spawnSync(process.execPath, [join(output,'account-validator.mjs'), command], {input: state===undefined?'':JSON.stringify(state), encoding:'utf8'});
+// Keep the CLI's real stdin/stdout contract even where child-process pipes are unavailable.
+function runNode(args, input = '') {
+  const stdin = join(output, 'stdin.json');
+  const stdout = join(output, 'stdout.json');
+  const stderr = join(output, 'stderr.txt');
+  writeFileSync(stdin, input);
+  const stdio = [openSync(stdin, 'r'), openSync(stdout, 'w'), openSync(stderr, 'w')];
+  try {
+    const result = spawnSync(process.execPath, args, { stdio });
+    assert.ifError(result.error);
+    assert.equal(result.signal, null);
+    return { status: result.status, stdout: readFileSync(stdout, 'utf8'), stderr: readFileSync(stderr, 'utf8') };
+  } finally {
+    stdio.forEach(fd => closeSync(fd));
+  }
+}
+const run = (command, state) => runNode([join(output, 'account-validator.mjs'), command], JSON.stringify(state));
 function valid(command,state) {
   const result=run(command,state);
   assert.equal(result.status,0,result.stderr);
@@ -15,7 +31,7 @@ function valid(command,state) {
 }
 function invalid(state) { assert.notEqual(run('validate',state).status,0); }
 before(() => {
-  const built=spawnSync(process.execPath,['scripts/build-account-validator.mjs',output],{encoding:'utf8'});
+  const built = runNode(['scripts/build-account-validator.mjs', output]);
   assert.equal(built.status,0,built.stderr);
   initial=valid('initial');
 });

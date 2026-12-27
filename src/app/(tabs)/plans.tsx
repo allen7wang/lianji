@@ -15,7 +15,7 @@ export default function Plans() {
   const { c } = useTheme();
   const { plans, planItems, exercises, schedule, favoritePlanIds } = useLibrary();
   const { workout: activeWorkout } = useActiveWorkout();
-  const { setPlanFavorite, startWorkout, deleteWorkout, deletePlan } = useActions();
+  const { setPlanFavorite, startWorkout, discardWorkout, deletePlan } = useActions();
   const [tab, setTab] = useState<'my' | 'templates'>('my');
   const [planFilter, setPlanFilter] = useState<'all' | 'favorites'>('all');
   const [favoriteSaving, setFavoriteSaving] = useState<Set<string>>(() => new Set());
@@ -57,7 +57,7 @@ export default function Plans() {
     Alert.alert('有进行中的训练', `「${conflict.name}」尚未结束。开始「${name}」需要先放弃它，其中已记录的组数不会保存。`, [
       { text: '取消', style: 'cancel' },
       { text: `继续「${conflict.name}」`, onPress: () => router.push('/workout') },
-      { text: '放弃并开始', style: 'destructive', onPress: () => { (async () => { await deleteWorkout(conflict.id); await startWorkout(planId); router.push('/workout'); })().catch(console.error); } },
+      { text: '放弃并开始', style: 'destructive', onPress: () => { (async () => { await discardWorkout(conflict.id); await startWorkout(planId); router.push('/workout'); })().catch(console.error); } },
     ]);
   }
   function confirmDelete(planId: string, name: string) {

@@ -11,7 +11,7 @@ import { copyMeal } from './meal-copy';
 import type { ScheduledTraining } from './training-schedule';
 import { withWriteTransaction } from './write-transaction';
 import { accountRead, accountWrite, isAccountEdition } from './identity-account';
-import { addWorkoutExercise, appendWorkoutSet, applyWorkoutWeight, deleteWorkoutSet, editFinishedWorkout, finishActiveWorkout, moveWorkoutExercise, repeatWorkoutFromHistory, replaceWorkoutExercise, reusePreviousWorkoutSet, setWorkoutSetKind, startSingleSession, startWorkoutFromPlan, updateWorkoutSet, type FinishedWorkoutEdit, type SetPatch } from './workout-storage';
+import { addWorkoutExercise, appendWorkoutSet, applyWorkoutWeight, deleteWorkoutSet, editFinishedWorkout, finishActiveWorkout, moveWorkoutExercise, removeWorkout, repeatWorkoutFromHistory, replaceWorkoutExercise, reusePreviousWorkoutSet, setWorkoutSetKind, startSingleSession, startWorkoutFromPlan, updateWorkoutSet, type FinishedWorkoutEdit, type SetPatch } from './workout-storage';
 import { defaultDeviceSettings, defaultPreferences, id, volumeOf, type BodyEntry, type DeviceSettings, type Exercise, type FoodEntry, type Plan, type PlanDraftItem, type PlanItem, type Preferences, type SetKind, type Workout, type WorkoutSet } from './types';
 
 export type LibraryState = {
@@ -160,7 +160,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
     const reloadWellness = async () => setWellness(await readWellness(db));
     const reloadAll = () => Promise.all([reloadLibrary(), reloadHistory(), reloadActive(), reloadWellness()]).then(() => {});
 
-    // Active-workout writes run one at a time, in the order they were requested.
+    // Keep active and history writes and their reloads in request order.
     const writes: { tail: Promise<unknown> } = { tail: Promise.resolve() };
     const serial = <T,>(label: string | null, task: () => Promise<T>): Promise<T> => {
       const run = writes.tail.catch(() => {}).then(async () => {
@@ -246,9 +246,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       startWorkout: planId => activeWrite('正在开始训练…', () => startWorkoutFromPlan(db, planId)),
       startSingleSession: (programId, dayId) => activeWrite('正在开始试练…', () => startSingleSession(db, programId, dayId)),
       repeatWorkout: workoutId => activeWrite('正在准备训练…', () => repeatWorkoutFromHistory(db, workoutId)),
-      discardWorkout: workoutId => activeWrite('正在放弃训练…', async () => {
-        await db.runAsync('DELETE FROM workouts WHERE id = ? AND endedAt IS NULL', workoutId);
-      }),
+      discardWorkout: workoutId => activeWrite('正在放弃训练…', () => removeWorkout(db, workoutId, 'active')),
       addWorkoutExercise: (workoutId, exerciseId) => activeWrite('正在添加动作…', () => addWorkoutExercise(db, workoutId, exerciseId)),
       replaceWorkoutExercise: (workoutId, exerciseId, replacementId, expectedSetIds) =>
         activeWrite('正在更换动作…', () => replaceWorkoutExercise(db, workoutId, exerciseId, replacementId, expectedSetIds)),
@@ -280,11 +278,14 @@ export function DataProvider({ children }: { children: ReactNode }) {
         });
       },
 
-      async editFinishedWorkout(workoutId, edit) { await editFinishedWorkout(db, workoutId, edit); await reloadHistory(); },
-      async deleteWorkout(workoutId) {
-        await db.runAsync('DELETE FROM workouts WHERE id = ?', workoutId);
-        await Promise.all([reloadHistory(), reloadActive()]);
-      },
+      editFinishedWorkout: (workoutId, edit) => serial(null, async () => {
+        await editFinishedWorkout(db, workoutId, edit);
+        await reloadHistory();
+      }),
+      deleteWorkout: workoutId => serial(null, async () => {
+        await removeWorkout(db, workoutId, 'finished');
+        await reloadHistory();
+      }),
 
       async addBodyEntry(weight, bodyFat) {
         const recordedAt = new Date().toISOString();

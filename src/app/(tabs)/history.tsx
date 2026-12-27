@@ -66,8 +66,11 @@ export default function History() {
   const currentView = requestedId ? 'exercise' : view;
   const selectedExerciseId = requestedId || exerciseId;
 
-  const { sessions, byExercise } = useMemo(() => buildTrainingProgress(workouts, workoutSets), [workouts, workoutSets]);
-  const weeks = useMemo(() => buildWeeklyTrainingActivity(sessions, today), [sessions, today]);
+  // Resuming in another time zone can move past sessions across days even if today's date is unchanged.
+  const { sessions, byExercise, weeks } = useMemo(() => {
+    const progress = buildTrainingProgress(workouts, workoutSets);
+    return { ...progress, weeks: buildWeeklyTrainingActivity(progress.sessions, today) };
+  }, [workouts, workoutSets, today]);
   const sessionsByDay = useMemo(() => {
     const counts = new Map<string, number>();
     for (const session of sessions) counts.set(session.day, (counts.get(session.day) ?? 0) + 1);

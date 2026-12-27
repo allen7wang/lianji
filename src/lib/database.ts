@@ -257,8 +257,9 @@ const migrations: Migration[] = [
 export const SCHEMA_VERSION = migrations.length;
 
 export async function migrate(db: SQLiteDatabase) {
-  await db.execAsync('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
   const current = (await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version'))?.user_version ?? 0;
+  if (current < 0 || current > SCHEMA_VERSION) throw new Error(`数据库版本（${current}）与当前应用不兼容。`);
+  await db.execAsync('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
   for (let version = current; version < migrations.length; version++) {
     await db.withTransactionAsync(async () => {
       await migrations[version](db);

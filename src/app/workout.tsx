@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { useKeepAwake } from 'expo-keep-awake';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { Alert, KeyboardAvoidingView, Platform, ScrollView, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { breathingProfileFor } from '@/lib/breathing';
@@ -23,7 +23,7 @@ import { PreviousTraining, type PreviousTrainingEntry } from '@/ui/previous-trai
 import { RestTimerCard } from '@/ui/rest-timer-card';
 import { RpeOptions } from '@/ui/rpe-picker';
 import { makeStyles, radius, space, useTheme } from '@/ui/theme';
-import { WorkoutSetRow, type SetInputPatch } from '@/ui/workout-set-row';
+import { WorkoutSetRow, type SetEditor, type SetInputPatch } from '@/ui/workout-set-row';
 
 const errorText = (cause: unknown, fallback: string) => cause instanceof Error ? cause.message : fallback;
 
@@ -70,7 +70,13 @@ function ActiveWorkout({ workout }: { workout: Workout }) {
   const [rpeSet, setRpeSet] = useState<WorkoutSet | null>(null);
   const [note, setNote] = useState(workout.note);
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const busy = !!pending;
+  const [finishing, setFinishing] = useState(false);
+  const busy = !!pending || finishing;
+  const editors = useRef(new Map<string, SetEditor>());
+  const registerEditor = useCallback((setId: string, editor: SetEditor) => {
+    editors.current.set(setId, editor);
+    return () => { editors.current.delete(setId); };
+  }, []);
 
   const setError = (key: string, message: string) => setErrors(current => ({ ...current, [key]: message }));
   const clearError = (key: string) => setErrors(current => { if (!current[key]) return current; const next = { ...current }; delete next[key]; return next; });
@@ -138,21 +144,20 @@ function ActiveWorkout({ workout }: { workout: Workout }) {
 
   const onUpdate = useCallback((setId: string, patch: SetInputPatch) => actions.updateSet(setId, patch), [actions]);
   const onReuse = useCallback((setId: string, sourceSetId: string) => actions.reusePreviousSet(setId, sourceSetId), [actions]);
-  const onToggle = useCallback((set: WorkoutSet, patch: SetInputPatch) => {
+  const onToggle = useCallback(async (set: WorkoutSet, patch: SetInputPatch) => {
     const completing = !set.completed;
     if (completing && !(patch.reps ?? set.reps)) {
       if (patch.weight !== undefined || patch.reps !== undefined) {
-        actions.updateSet(set.id, patch).catch(cause => setError(set.exerciseId, errorText(cause, '保存这组训练失败，请重试。')));
+        await actions.updateSet(set.id, patch);
       }
       Alert.alert(set.unit === 'seconds' ? '先填写秒数' : '先填写次数');
       return;
     }
-    actions.updateSet(set.id, { ...patch, completed: completing ? 1 : 0 }).then(() => {
-      if (!completing) return;
-      haptic.tap(deviceSettings.haptics);
-      const rest = set.restSeconds ?? 90;
-      if (rest > 0) timer.start('rest', rest, workout.id, set.exerciseId, nameOf(set.exerciseId));
-    }).catch(cause => setError(set.exerciseId, errorText(cause, '保存这组训练失败，请重试。')));
+    await actions.updateSet(set.id, { ...patch, completed: completing ? 1 : 0 });
+    if (!completing) return;
+    haptic.tap(deviceSettings.haptics);
+    const rest = set.restSeconds ?? 90;
+    if (rest > 0) timer.start('rest', rest, workout.id, set.exerciseId, nameOf(set.exerciseId));
   }, [actions, deviceSettings.haptics, timer, workout.id, nameOf]);
   const onDelete = useCallback((set: WorkoutSet) => {
     Alert.alert('删除这一组？', `${nameOf(set.exerciseId)} · ${isWarmup(set) ? '热身组' : `第 ${set.setNumber} 组`}`, [
@@ -172,13 +177,39 @@ function ActiveWorkout({ workout }: { workout: Workout }) {
   const finish = () => {
     if (busy) return;
     if (!completed) return Alert.alert('还没有完成的组数', '至少完成一组训练后再结束。');
-    const volume = volumeOf(sets);
+    // A tap can precede blur. Preview the same edits whose saves must succeed
+    // before the independent finish operation is allowed onto the write queue.
+    const saves: Promise<void>[] = [];
+    const preview: WorkoutSet[] = [];
+    const retry = '有训练组尚未保存，请点按出错的输入框，核对数值后再试。';
+    for (const set of sets) {
+      const editor = editors.current.get(set.id);
+      if (!editor?.hasDraft()) {
+        preview.push(set);
+        continue;
+      }
+      const edits = editor.flush();
+      if (!edits) return Alert.alert('训练组未保存', retry);
+      saves.push(...edits.saves);
+      preview.push({ ...set, ...edits.values });
+    }
+    const volume = volumeOf(preview);
     Alert.alert('结束训练', `已完成 ${completed} 组${volume ? `，训练容量 ${formatVolume(volume, unit)} ${unit}` : ''}。`, [
       { text: '继续训练', style: 'cancel' },
-      { text: '完成', onPress: () => {
-        actions.finishWorkout(workout.id, note)
-          .then(() => router.replace({ pathname: '/history/[id]', params: { id: workout.id, saved: '1' } }))
-          .catch(cause => Alert.alert('保存训练失败', errorText(cause, '请再试一次。')));
+      { text: '完成', onPress: async () => {
+        setFinishing(true);
+        try {
+          await Promise.all(saves);
+          if (Array.from(editors.current.values()).some(editor => editor.hasDraft())) {
+            return Alert.alert('训练组未保存', retry);
+          }
+          await actions.finishWorkout(workout.id, note);
+          router.replace({ pathname: '/history/[id]', params: { id: workout.id, saved: '1' } });
+        } catch (cause) {
+          Alert.alert('保存训练失败', errorText(cause, '请再试一次。'));
+        } finally {
+          setFinishing(false);
+        }
       } },
     ]);
   };
@@ -255,7 +286,7 @@ function ActiveWorkout({ workout }: { workout: Workout }) {
             {group.sets.map(item => {
               const label = isWarmup(item) ? 'W' : String(++working);
               return <WorkoutSetRow key={item.id} item={item} label={label} weightUnit={unit} breathing={breathing} previous={matches.get(item.id)} locked={busy} reuseBlocked={busy}
-                onUpdate={onUpdate} onReuse={onReuse} onToggle={onToggle} onMenu={onMenu} onDelete={onDelete} onTimer={onTimer} onRpe={onRpe} />;
+                registerEditor={registerEditor} onUpdate={onUpdate} onReuse={onReuse} onToggle={onToggle} onMenu={onMenu} onDelete={onDelete} onTimer={onTimer} onRpe={onRpe} />;
             })}
             <View style={s.cardFooter}>
               <Button label="添加一组" icon="add" size="sm" variant="secondary" disabled={busy} style={{ flex: 1 }}
@@ -279,7 +310,7 @@ function ActiveWorkout({ workout }: { workout: Workout }) {
         <Txt variant="caption" tone="muted">已完成</Txt>
         <Txt variant="number">{completed}<Txt variant="caption" tone="muted"> / {sets.length} 组</Txt></Txt>
       </View>
-      <Button label={pending ?? '结束训练'} icon="checkmark-circle" onPress={finish} disabled={busy} style={{ flex: 1.6 }} />
+      <Button label={pending ?? (finishing ? '正在保存训练…' : '结束训练')} icon="checkmark-circle" onPress={finish} disabled={busy} style={{ flex: 1.6 }} />
     </View>
 
     <ExercisePicker visible={picker || replacementTarget !== null} replacing={replacementTarget !== null} busy={pending === '正在更换动作…'} autoClose={replacementTarget === null}
