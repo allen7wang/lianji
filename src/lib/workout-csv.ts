@@ -1,26 +1,24 @@
-import { localDayKey } from './training-progress';
-import { isScheduleDay } from './training-schedule';
-import { isWarmup, type Exercise, type Workout, type WorkoutSet } from './types';
+import { compareSessionStarts, workoutDayKey } from './training-progress';
+import { isCalendarDay, isCompletedSet, isWarmup, workoutTimeLabel, type Exercise, type Workout, type WorkoutSet } from './types';
 
 export function workoutExport(workouts: Workout[], sets: WorkoutSet[], exercises: Exercise[], start: string, end: string, warmups: boolean) {
-  const error = !isScheduleDay(start) || !isScheduleDay(end) ? '请输入有效日期，格式为 YYYY-MM-DD。'
+  const error = !isCalendarDay(start) || !isCalendarDay(end) ? '请输入有效日期，格式为 YYYY-MM-DD。'
     : start > end ? '开始日期须早于或等于结束日期。' : '';
   const catalog = new Map(exercises.map(exercise => [exercise.id, exercise.name]));
   const sessions = new Map<string, { workout: Workout; day: string; sets: WorkoutSet[] }>();
   if (!error) {
     for (const workout of workouts) {
-      const day = localDayKey(new Date(workout.startedAt));
+      const day = workoutDayKey(workout.startedAt);
       if (workout.endedAt && day >= start && day <= end) sessions.set(workout.id, { workout, day, sets: [] });
     }
     for (const set of sets) {
-      if (set.completed && (warmups || !isWarmup(set))) sessions.get(set.workoutId)?.sets.push(set);
+      if (isCompletedSet(set) && (warmups || !isWarmup(set))) sessions.get(set.workoutId)?.sets.push(set);
     }
   }
   const included = [...sessions.values()].filter(session => session.sets.length)
-    .sort((a, b) => Date.parse(a.workout.startedAt) - Date.parse(b.workout.startedAt) || a.workout.id.localeCompare(b.workout.id));
+    .sort((a, b) => compareSessionStarts(a, b) || a.workout.id.localeCompare(b.workout.id));
   const rows = included.flatMap(({ workout, day, sets }, index) => {
-    const date = new Date(workout.startedAt);
-    const time = [date.getHours(), date.getMinutes()].map(n => String(n).padStart(2, '0')).join(':');
+    const time = workoutTimeLabel(workout.startedAt);
     return sets.sort((a, b) => a.sortOrder - b.sortOrder || a.setNumber - b.setNumber || a.id.localeCompare(b.id)).map(set =>
       ({ session: index + 1, day, time, workout: workout.name, exercise: catalog.get(set.exerciseId) ?? '未知动作',
         group: set.setNumber, kind: isWarmup(set) ? '热身组' : '正式组', kg: set.weight,

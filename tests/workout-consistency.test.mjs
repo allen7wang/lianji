@@ -168,6 +168,36 @@ for (const [platform, storage] of Object.entries({ native, web })) {
     assert.equal(byExercise.get('plank').best.seconds.seconds, 45);
   });
 
+  test(`${platform}: a history deletion requires an explicit local ID and rolls back with the edit`, async t => {
+    const { sql, db } = await fixture(t, storage);
+    const id = await finishSample(storage, db, sql);
+    const other = await finishSample(storage, db, sql);
+    const [first, middle, last, hold] = rows(sql, id);
+    const otherRows = rows(sql, other);
+    const edit = { name: '修正训练', note: '', sets: [hold, { ...last, weight: 80 }, first] };
+    const before = snapshot(sql);
+    for (const deletedSetIds of [[], [middle.id, middle.id], [first.id], [otherRows[1].id]]) {
+      await assert.rejects(storage.editFinishedWorkout(db, id, { ...edit, deletedSetIds }), /已变更/);
+    }
+    const deletion = { ...edit, deletedSetIds: [middle.id] };
+    await assert.rejects(storage.editFinishedWorkout(db, id, {
+      ...deletion, sets: edit.sets.map(s => ({ ...s, completed: 0 })),
+    }), /至少保留/);
+    sql.exec(`CREATE TRIGGER stop_history_delete AFTER DELETE ON workout_sets
+      WHEN OLD.setNumber = 2 AND (SELECT name FROM workouts WHERE id = OLD.workoutId) = '修正训练'
+      BEGIN SELECT RAISE(ABORT, 'interrupted delete'); END`);
+    await assert.rejects(storage.editFinishedWorkout(db, id, deletion), /interrupted delete/);
+    assert.deepEqual(snapshot(sql), before);
+    sql.exec('DROP TRIGGER stop_history_delete');
+    await storage.editFinishedWorkout(db, id, deletion);
+    const fresh = await reopen(t, sql);
+    assert.deepEqual(rows(fresh, id).map(s => ({ ...s })), [{ ...first }, { ...last, weight: 80 }, { ...hold }]);
+    assert.deepEqual(rows(fresh, other), otherRows);
+    const { sessions, byExercise } = checkProgress(fresh);
+    assert.equal(sessions.find(s => s.workout.id === id).volume, 700);
+    assert.equal(byExercise.get('barbell_bench').best.weight.workout.id, id);
+  });
+
   test(`${platform}: moving an exercise, adding warm-ups and repeating preserves display order and independent rows`, async t => {
     const { sql, db } = await fixture(t, storage);
     const plan = snapshot(sql).slice(2);

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { loadSource } from '../scripts/qa/load-source.mjs';
@@ -12,6 +13,12 @@ const { migrate, SCHEMA_VERSION } = loadSource(resolve('src/lib/database.ts'));
 const { catalogExercises } = loadSource(resolve('src/lib/builtin-exercises.ts'));
 const { formatWeight } = loadSource(resolve('src/lib/units.ts'));
 const { buildTrainingProgress } = loadSource(resolve('src/lib/training-progress.ts'));
+const { repeatWorkoutFromHistory, updateWorkoutSet } = loadSource(resolve('src/lib/workout-storage.ts'));
+
+// Run only in the child, before registering any tests.
+if (process.argv[2] === '--exit-at-link-commit') {
+  await exitAtLinkCommit(process.argv[3], process.argv[4]);
+}
 
 // Synthetic export from v3.0.0 (fb78d30), with a fixed exportedAt. Both releases use
 // backup v1 and SQLite user_version 3. File order deliberately differs from training order.
@@ -87,6 +94,52 @@ test('3.0.0 v1 export survives restore, startup migration and a second restore o
   assert.equal(sessions[0].timedSeconds, 35);
 });
 
+test('compact v1 re-export keeps sparse IDs, empty workouts and zero values across two restores', async t => {
+  const legacy = structuredClone(original);
+  const { exercises, plans, workouts, workout_sets } = legacy.tables;
+  // A weighted custom variant shares the built-in's name, but not its ID or equipment.
+  const custom = exercises.find(row => row.isCustom);
+  custom.name = '平板支撑';
+  plans[0].note = '';
+  Object.assign(workouts[0], {
+    id: '42', startedAt: '2026-11-21T16:00:00+0800', endedAt: '2026-11-21T16:30:00+0800',
+    note: '  负重，慢放\n第二组 "保持"  ',
+  });
+  workouts.push(
+    { id: '7', planId: null, name: '空训练', startedAt: '2026-11-20', endedAt: '2026-11-20', note: '' },
+    { id: '0', name: '自由训练', startedAt: '2026-11-19T09:00:00-0330', endedAt: '2026-11-19T09:30:00-0330', note: '未做完' },
+  );
+  for (const set of workout_sets) set.workoutId = '42';
+  // IDs are opaque strings. Interleave the two workouts and leave gaps in the set numbers.
+  workout_sets.splice(1, 0,
+    { id: '003', workoutId: '0', exerciseId: custom.id, sortOrder: 0, setNumber: 9, weight: 12.75, reps: 47, unit: 'seconds', completed: 1 },
+    { id: '3', workoutId: '0', exerciseId: custom.id, sortOrder: 0, setNumber: 1, weight: 50, reps: 0, completed: true, restSeconds: 0 },
+    { id: '91', workoutId: '0', exerciseId: custom.id, sortOrder: 0, setNumber: 4, weight: 0, reps: 0, completed: 0 },
+  );
+  legacy.tables.food_entries = [];
+  legacy.tables.body_entries = [
+    { id: '2', recordedAt: '2026-11-21T16:00:00+0800', weight: 70, bodyFat: 0 },
+    { id: '80', recordedAt: '2026-11-21T09:00:00.000Z', weight: 69 },
+  ];
+
+  const db = await openDatabase(t);
+  await importBackup(db, parseBackup(JSON.stringify(legacy)));
+  await migrate(db);
+  const expected = structuredClone(legacy);
+  expected.tables.exercises.push(...catalogExercises.map(exercise => ({ ...exercise, isCustom: 0 })));
+  expected.tables.workouts.find(row => row.id === '0').planId = null;
+  expected.tables.body_entries.find(row => row.id === '80').bodyFat = null;
+  const defaults = { unit: 'reps', restSeconds: 90, kind: 'working', rpe: null };
+  expected.tables.workout_sets = workout_sets.map(set => ({ ...defaults, ...set, completed: Number(set.completed) }));
+
+  const compact = JSON.stringify(await exportBackup(db));
+  assert.deepEqual(contents(JSON.parse(compact)), contents(expected));
+  const fresh = await openDatabase(t);
+  await importBackup(fresh, parseBackup(compact));
+  assert.deepEqual(contents(await exportBackup(fresh)), contents(expected));
+  assert.deepEqual(await fresh.getAllAsync('PRAGMA foreign_key_check'), []);
+});
+
 async function populatedDatabase(t) {
   const db = await openDatabase(t);
   const local = await exportBackup(db);
@@ -107,6 +160,71 @@ async function state(db) {
 }
 
 const noAdditions = { exercises: 0, plans: 0, workouts: 0, bodyEntries: 0, foodEntries: 0, schedule: 0, favorites: 0 };
+
+for (const [scenario, options] of [
+  ['different muscle and equipment', { muscle: '胸', equipment: '器械' }],
+  ['different equipment', { equipment: '器械' }],
+  ['different muscle', { muscle: '胸' }],
+  ['unique match', { reuse: true }],
+  ['old name reused after rename', { extraIncoming: { id: 'local-press', name: '单臂肩推' } }],
+  ['two local matches', { extraLocal: true }],
+  ['two incoming matches', { extraIncoming: { id: 'other-press' } }],
+]) {
+  test(`merge assigns same-name custom plans and records correctly: ${scenario}`, async t => {
+    const { muscle = '肩', equipment = '哑铃', extraLocal, extraIncoming, reuse = false } = options;
+    const db = await openDatabase(t);
+    await db.execAsync(`
+      INSERT INTO exercises VALUES ('local-press', '单臂推', '肩', '哑铃', 1);
+      INSERT INTO workouts VALUES ('local', NULL, '本机训练', '2026-11-18', '2026-11-18', '本机笔记');
+      INSERT INTO workout_sets (id, workoutId, exerciseId, sortOrder, setNumber, weight, reps, completed)
+        VALUES ('local-set', 'local', 'local-press', 0, 1, 10, 8, 1);
+    `);
+    if (extraLocal) {
+      await db.execAsync("INSERT INTO exercises VALUES ('other-press', '单臂推', '肩', '哑铃', 1)");
+    }
+    const before = contents(await exportBackup(db));
+    const incoming = parseBackup(file);
+    const press = incoming.tables.exercises.find(row => row.id === 'test-press');
+    Object.assign(press, { name: '单臂推', muscle, equipment });
+    if (extraIncoming) incoming.tables.exercises.push({ ...press, ...extraIncoming });
+    incoming.tables.workout_sets.find(row => row.id === 'main').weight = 40;
+    const text = JSON.stringify(incoming);
+    const summary = await mergeBackup(db, parseBackup(text));
+    const merged = contents(await exportBackup(db));
+    const { exercises, plan_items, workouts, workout_sets } = merged.tables;
+    const { byExercise } = buildTrainingProgress(workouts, workout_sets);
+    const expectedId = reuse ? 'local-press' : press.id;
+    assert.deepEqual({
+      plan: plan_items.find(row => row.id === 'press').exerciseId,
+      history: workout_sets.filter(row => row.workoutId === 'w' && row.id !== 'timed').map(row => row.exerciseId),
+      best: ['local-press', press.id].map(id => byExercise.get(id)?.best.weight.weight),
+    }, { plan: expectedId, history: [expectedId, expectedId], best: reuse ? [40, undefined] : [10, 40] });
+    const added = reuse ? [] : incoming.tables.exercises.filter(e => e.isCustom && e.id !== 'local-press');
+    assert.equal(summary.exercises, added.length);
+    const expected = [...before.tables.exercises.filter(e => e.isCustom), ...added];
+    assert.deepEqual(exercises.filter(e => e.isCustom), expected.sort((a, b) => a.id.localeCompare(b.id)));
+    assert.deepEqual(workout_sets.filter(row => row.workoutId === 'local'), before.tables.workout_sets);
+    assert.deepEqual(await mergeBackup(db, parseBackup(text)), noAdditions);
+    assert.deepEqual(contents(await exportBackup(db)), merged);
+  });
+}
+
+test('merge rejects a shared ID that would bind a custom exercise to a built-in across databases', async t => {
+  const stock = await openDatabase(t);
+  const custom = await openDatabase(t);
+  const incoming = parseBackup(file);
+  const { exercises, plan_items, workout_sets } = incoming.tables;
+  exercises.find(e => e.id === 'test-press').id = 'barbell_bench';
+  for (const row of [...plan_items, ...workout_sets]) {
+    if (row.exerciseId === 'test-press') row.exerciseId = 'barbell_bench';
+  }
+  await importBackup(custom, incoming);
+  for (const [target, source] of [[stock, custom], [custom, stock]]) {
+    const before = await state(target);
+    await assert.rejects(mergeBackup(target, await exportBackup(source)), /自定义动作.*内置动作.*冲突/);
+    assert.deepEqual(await state(target), before);
+  }
+});
 
 test('undo of a repeated v1 merge preserves local edits when the clock moves back', async t => {
   const db = await openDatabase(t);
@@ -342,6 +460,41 @@ test('a failure on the last table rolls back the restore and its snapshot, then 
 
 const legacySchema = readFileSync(new URL('./fixtures/migration-v0.sql', import.meta.url), 'utf8');
 
+test('startup keeps legacy plan and workout links separate when a custom exercise owns the shared ID', async t => {
+  const sql = new DatabaseSync(':memory:');
+  t.after(() => sql.close());
+  sql.exec(legacySchema.replaceAll("'custom'", "'barbell_bench'"));
+  const db = adapter(sql);
+  const links = () => sql.prepare(`
+    SELECT x.id, e.id AS exerciseId, e.isCustom, e.equipment FROM (
+      SELECT id, exerciseId FROM plan_items UNION ALL SELECT id, exerciseId FROM workout_sets
+    ) x JOIN exercises e ON e.id = x.exerciseId ORDER BY x.id
+  `).all().map(Object.values);
+  const before = links();
+  assert.deepEqual(before, [
+    ['i', 'generated', 0, '杠铃'], ['s1', 'generated', 0, '杠铃'], ['s2', 'barbell_bench', 1, '自定义'],
+  ]);
+  for (let launch = 0; launch < 2; launch++) {
+    await migrate(db);
+    assert.deepEqual(links(), before);
+    assert.deepEqual(await db.getAllAsync('PRAGMA foreign_key_check'), []);
+  }
+
+  const exported = await exportBackup(db);
+  const fresh = await openDatabase(t);
+  await importBackup(fresh, parseBackup(JSON.stringify(exported)));
+  assert.deepEqual(contents(await exportBackup(fresh)), contents(exported));
+  assert.deepEqual(await fresh.getAllAsync('PRAGMA foreign_key_check'), []);
+
+  for (const [mode, restore] of [['merge', mergeBackup], ['replace', importBackup]]) {
+    await restore(db, parseBackup(file));
+    assert.equal((await latestSnapshot(db)).reason, mode);
+    await undoLastImport(db);
+    assert.deepEqual(links(), before);
+    assert.deepEqual(contents(await exportBackup(db)), contents(exported));
+  }
+});
+
 async function withDatabaseFile(filename, task) {
   // A new connection must enable foreign keys itself on every startup.
   const sql = new DatabaseSync(filename, { enableForeignKeyConstraints: false });
@@ -429,12 +582,81 @@ async function upgradeAndExport(sql) {
   return { disk, backup };
 }
 
-for (const [step, point, after] of [
-  [1, 'adding columns', /ALTER TABLE workout_sets ADD COLUMN unit/i],
-  [2, 'rewriting exercise links'],
-  [3, 'writing user_version before commit', /PRAGMA user_version\s*=\s*3\b/i],
+// fb78d30 already had all of step 3. Pairing earlier columns or indexes with
+// its version marker is synthetic, separate from the uninterrupted upgrade.
+for (const { name, columns, tables, index } of [
+  { name: 'the step-2 schema', columns: 2, tables: false, index: false },
+  { name: 'pre-unit plan items and sets', columns: 0, tables: true, index: true },
+  { name: 'step-2 set columns', columns: 2, tables: true, index: true },
+  { name: 'step-2 indexes', columns: 3, tables: true, index: false },
 ]) {
-  test(`interrupted migration ${step} while ${point} resumes on disk with the same export`, async t => {
+  test(`synthetic user_version 3 with ${name} supports first reads, writes and reopen`, async t => {
+    const directory = mkdtempSync(join(tmpdir(), 'lianji-existing-'));
+    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    const filename = join(directory, 'existing.sqlite');
+    const control = await withDatabaseFile(join(directory, 'control.sqlite'), async sql => {
+      sql.exec(legacySchema);
+      afterExec(sql, statement => {
+        if (statement === 'COMMIT' && sql.prepare('PRAGMA user_version').get().user_version === 2) {
+          sql.prepare('VACUUM INTO ?').run(filename);
+        }
+      });
+      return upgradeAndExport(sql);
+    });
+    await withDatabaseFile(filename, sql => {
+      assert.equal(diskState(sql).version, 2);
+      if (columns === 0) {
+        // Restore the column lists from migration-v0.sql (843a6bc) on the temporary copy.
+        for (const table of ['plan_items', 'workout_sets']) {
+          sql.exec(`ALTER TABLE ${table} DROP COLUMN restSeconds; ALTER TABLE ${table} DROP COLUMN unit`);
+        }
+      }
+      if (columns === 3) {
+        sql.exec("ALTER TABLE workout_sets ADD COLUMN kind TEXT NOT NULL DEFAULT 'working'; ALTER TABLE workout_sets ADD COLUMN rpe REAL");
+      }
+      const create = name => sql.exec(control.disk.schema.find(entry => entry.name === name).sql);
+      if (tables) { create('app_settings'); create('backup_snapshots'); }
+      if (index) create('idx_workout_sets_exercise');
+      sql.exec('PRAGMA user_version = 3');
+    });
+
+    const saved = await withDatabaseFile(filename, async sql => {
+      const before = diskState(sql);
+      assert.equal(before.version, SCHEMA_VERSION);
+      for (const row of [before.tables.plan_items[0], before.tables.workout_sets[0]]) {
+        assert.equal('unit' in row, columns !== 0);
+        assert.equal('restSeconds' in row, columns !== 0);
+      }
+      assert.equal('kind' in before.tables.workout_sets[0], columns === 3);
+      assert.equal('rpe' in before.tables.workout_sets[0], columns === 3);
+      assert.equal(before.schema.some(s => s.name === 'idx_workout_sets_exercise'), index);
+      const db = adapter(sql);
+      await migrate(db);
+      assert.equal(await latestSnapshot(db), null);
+      const initial = parseBackup(JSON.stringify(await exportBackup(db)));
+      const id = await repeatWorkoutFromHistory(db, 'w');
+      assert.ok(id);
+      const sets = await db.getAllAsync('SELECT * FROM workout_sets WHERE workoutId = ? ORDER BY sortOrder', id);
+      assert.deepEqual(sets.map(s => [s.exerciseId, s.kind, s.rpe]), [['barbell_bench', 'working', null], ['custom', 'working', null]]);
+      await updateWorkoutSet(db, sets[0].id, { completed: 1, rpe: 8.5 });
+      assert.deepEqual(contents(initial), control.backup);
+      checkSchema(sql);
+      const written = diskState(sql);
+      assert.equal(written.tables.workout_sets.find(s => s.id === sets[0].id).rpe, 8.5);
+      return { disk: written, backup: contents(parseBackup(JSON.stringify(await exportBackup(db)))) };
+    });
+    await withDatabaseFile(filename, async sql => {
+      assert.deepEqual(diskState(sql), saved.disk);
+      const schemaVersion = sql.prepare('PRAGMA schema_version').get();
+      assert.deepEqual(await upgradeAndExport(sql), saved);
+      assert.deepEqual(sql.prepare('PRAGMA schema_version').get(), schemaVersion);
+      assert.equal(sql.prepare('SELECT total_changes() AS count').get().count, 0);
+    });
+  });
+}
+
+function testMigrationRecovery(name, committedVersion, interrupt) {
+  test(name, async t => {
     const directory = mkdtempSync(join(tmpdir(), 'lianji-migration-'));
     t.after(() => rmSync(directory, { recursive: true, force: true }));
     const filename = join(directory, 'interrupted.sqlite');
@@ -454,8 +676,28 @@ for (const [step, point, after] of [
     });
     assert.deepEqual(clean.backup, expectedUpgrade(committed[0].tables));
 
+    await withDatabaseFile(filename, sql => sql.exec(legacySchema));
+    await interrupt(filename);
     await withDatabaseFile(filename, async sql => {
-      sql.exec(legacySchema);
+      // Inspect before retry so idempotent DDL cannot hide a partially committed step.
+      assert.deepEqual(diskState(sql), committed[committedVersion]);
+      assert.deepEqual(sql.prepare('PRAGMA foreign_key_check').all(), []);
+      assert.deepEqual(await upgradeAndExport(sql), clean);
+    });
+    await withDatabaseFile(filename, async sql => {
+      assert.deepEqual(diskState(sql), clean.disk);
+      assert.deepEqual(await upgradeAndExport(sql), clean);
+    });
+  });
+}
+
+for (const [step, point, after] of [
+  [1, 'adding columns', /ALTER TABLE workout_sets ADD COLUMN unit/i],
+  [2, 'rewriting exercise links'],
+  [3, 'writing user_version before commit', /PRAGMA user_version\s*=\s*3\b/i],
+]) {
+  testMigrationRecovery(`interrupted migration ${step} while ${point} resumes on disk with the same export`, step - 1,
+    filename => withDatabaseFile(filename, async sql => {
       if (step === 2) {
         sql.exec(`CREATE TEMP TRIGGER interrupt_links AFTER UPDATE OF exerciseId ON workout_sets
           WHEN OLD.exerciseId = 'generated' AND NEW.exerciseId = 'barbell_bench'
@@ -466,14 +708,41 @@ for (const [step, point, after] of [
         });
       }
       await assert.rejects(migrate(adapter(sql)), /injected interruption/);
+    }));
+}
+
+async function exitAtLinkCommit(phase, filename) {
+  assert.match(relative(tmpdir(), filename), /^lianji-migration-\w+[/\\]interrupted\.sqlite$/);
+  await withDatabaseFile(filename, async sql => {
+    const exec = sql.exec.bind(sql);
+    sql.exec = statement => {
+      if (statement !== 'COMMIT' || sql.prepare('PRAGMA user_version').get().user_version !== 2) {
+        return exec(statement);
+      }
+      assert.equal(sql.isTransaction, true);
+      assert.equal(sql.prepare("SELECT exerciseId FROM plan_items WHERE id = 'i'").get().exerciseId, 'barbell_bench');
+      assert.equal(sql.prepare("SELECT exerciseId FROM workout_sets WHERE id = 's1'").get().exerciseId, 'barbell_bench');
+      // Neither exit unwinds through ROLLBACK or close(). The second happens
+      // after SQLite commits but before the adapter can acknowledge it.
+      if (phase === 'before') process.exit(71);
+      assert.equal(phase, 'after');
+      exec(statement);
+      assert.equal(sql.isTransaction, false);
+      process.exit(72);
+    };
+    await migrate(adapter(sql));
+    assert.fail('Migration never reached the exercise link commit');
+  });
+}
+
+for (const [phase, status, version] of [['before', 71, 1], ['after', 72, 2]]) {
+  testMigrationRecovery(`process exits immediately ${phase} migration 2 COMMIT without acknowledgement`, version, filename => {
+    const child = spawnSync(process.execPath, [import.meta.filename, '--exit-at-link-commit', phase, filename], {
+      stdio: ['ignore', 'ignore', 'inherit'],
+      env: { TMPDIR: tmpdir() },
     });
-    await withDatabaseFile(filename, async sql => {
-      // Inspect before retry so idempotent DDL cannot hide a partially committed step.
-      assert.deepEqual(diskState(sql), committed[step - 1]);
-      assert.deepEqual(await upgradeAndExport(sql), clean);
-    });
-    await withDatabaseFile(filename, async sql => {
-      assert.deepEqual(await upgradeAndExport(sql), clean);
-    });
+    assert.ifError(child.error);
+    assert.equal(child.signal, null);
+    assert.equal(child.status, status);
   });
 }

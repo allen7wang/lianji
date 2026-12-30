@@ -19,6 +19,7 @@ type SetEdits = { values: SetInputPatch; saves: Promise<void>[] };
 export type SetEditor = {
   flush: () => SetEdits | null;
   hasDraft: () => boolean;
+  trackWeight: (weight: number, saved: Promise<void>) => void;
 };
 
 export type SetRowProps = {
@@ -28,6 +29,7 @@ export type SetRowProps = {
   weightUnit: WeightUnit;
   breathing: boolean;
   previous?: WorkoutSet;
+  previousNumber?: number;
   locked: boolean;
   reuseBlocked: boolean;
   registerEditor: (setId: string, editor: SetEditor) => () => void;
@@ -36,11 +38,11 @@ export type SetRowProps = {
   onToggle: (set: WorkoutSet, patch: SetInputPatch) => Promise<void>;
   onMenu: (set: WorkoutSet) => void;
   onDelete: (set: WorkoutSet) => void;
-  onTimer: (set: WorkoutSet) => void;
+  onTimer: (set: WorkoutSet, saves: Promise<void>[]) => Promise<void>;
   onRpe: (set: WorkoutSet) => void;
 };
 
-export const WorkoutSetRow = memo(function WorkoutSetRow({ item, label, weightUnit, breathing, previous, locked, reuseBlocked, registerEditor, onUpdate, onReuse, onToggle, onMenu, onDelete, onTimer, onRpe }: SetRowProps) {
+export const WorkoutSetRow = memo(function WorkoutSetRow({ item, label, weightUnit, breathing, previous, previousNumber, locked, reuseBlocked, registerEditor, onUpdate, onReuse, onToggle, onMenu, onDelete, onTimer, onRpe }: SetRowProps) {
   const s = useStyles();
   const { c } = useTheme();
   // Blur and finish can run before React renders the last keystroke.
@@ -75,9 +77,7 @@ export const WorkoutSetRow = memo(function WorkoutSetRow({ item, label, weightUn
 
   function parse(field: Field, text: string) {
     if (field === 'weight') {
-      // An unchanged lb display must never rewrite the stored kilograms.
-      if (text === storedWeight) return item.weight;
-      return parseWeightInput(text, weightUnit) ?? `重量需介于 0–${weightUnit === 'lb' ? '4409 lb' : '2000 kg'}。`;
+      return parseWeightInput(text, weightUnit, item.weight) ?? `重量需介于 0–${weightUnit === 'lb' ? '4409 lb' : '2000 kg'}。`;
     }
     const value = Number(text);
     return text && Number.isInteger(value) && value >= 0 && value <= 1000 ? value : '次数或秒数需为 0–1000 的整数。';
@@ -132,6 +132,7 @@ export const WorkoutSetRow = memo(function WorkoutSetRow({ item, label, weightUn
   useLayoutEffect(() => registerEditor(item.id, {
     flush: () => commit(['weight', 'reps']),
     hasDraft: () => !!(edits.current.weight || edits.current.reps),
+    trackWeight: (weight, saved) => track('weight', weight, saved),
   }));
 
   function toggle() {
@@ -143,8 +144,7 @@ export const WorkoutSetRow = memo(function WorkoutSetRow({ item, label, weightUn
     if (!result) return;
     Keyboard.dismiss();
     try {
-      await Promise.all(result.saves);
-      onTimer({ ...item, ...result.values });
+      await onTimer({ ...item, ...result.values }, result.saves);
     } catch (cause) {
       fail('保存这组训练失败，请重试。')(cause);
     }
@@ -154,7 +154,17 @@ export const WorkoutSetRow = memo(function WorkoutSetRow({ item, label, weightUn
     if (!previous || reusing || reuseBlocked || locked || done) return;
     setReusing(true);
     setError('');
-    try { await onReuse(item.id, previous.id); } catch (cause) { fail('沿用上次失败，请重试。')(cause); } finally { setReusing(false); }
+    try {
+      // A late blur must wait for the chosen values instead of resubmitting the old text.
+      const saved = onReuse(item.id, previous.id).then(() => undefined);
+      track('weight', previous.weight, saved);
+      track('reps', previous.reps, saved);
+      await saved;
+    } catch (cause) {
+      fail('沿用上次失败，请重试。')(cause);
+    } finally {
+      setReusing(false);
+    }
   }
 
   const previousTarget = previous ? targetLabel(previous.reps, previous.unit) : '';
@@ -186,7 +196,7 @@ export const WorkoutSetRow = memo(function WorkoutSetRow({ item, label, weightUn
       </Pressable>
     </View>
     {!done && previous || showRpe || (seconds && !done) ? <View style={s.extras}>
-      {!done && previous ? <Pressable accessibilityRole="button" accessibilityLabel={`第 ${label} 组沿用上次第 ${previous.setNumber} 组，${previousValue}`} accessibilityState={{ disabled: busy || reuseBlocked, busy: reusing }}
+      {!done && previous ? <Pressable accessibilityRole="button" accessibilityLabel={`第 ${label} 组沿用上次第 ${previousNumber} 组，${previousValue}`} accessibilityState={{ disabled: busy || reuseBlocked, busy: reusing }}
         disabled={busy || reuseBlocked} onPress={() => { void reuse(); }} style={({ pressed }) => [s.pill, (busy || reuseBlocked) && { opacity: 0.45 }, pressed && { opacity: 0.7 }]}>
         <Ionicons name="return-down-forward" size={14} color={c.data} />
         <Txt variant="caption" tone="data" style={s.pillText} numberOfLines={1}>{reusing ? '正在沿用…' : `沿用上次 · ${previousValue}`}</Txt>

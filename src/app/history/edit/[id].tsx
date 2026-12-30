@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { router, useLocalSearchParams, useNavigation } from 'expo-router';
+import { router, useIsFocused, useLocalSearchParams, useNavigation } from 'expo-router';
 import { usePreventRemove } from 'expo-router/react-navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
@@ -12,7 +12,7 @@ import { RpePicker } from '@/ui/rpe-picker';
 import { setOrdinals, setTitle } from '@/ui/set-display';
 import { makeStyles, useTheme, space } from '@/ui/theme';
 
-type SetDraft = { weight: string; target: string; completed: boolean; rpe: number | null };
+type SetDraft = { weight: string; target: string; completed: boolean; rpe: number | null; deleted?: boolean };
 
 function readValue(text: string, original: number, integer: boolean, maximum: number) {
   if (text === String(original)) return original;
@@ -43,6 +43,7 @@ function HistoryEditor({ workout, sets }: { workout: Workout; sets: WorkoutSet[]
   const { exercises, preferences: { weightUnit } } = useLibrary();
   const { editFinishedWorkout } = useActions();
   const navigation = useNavigation();
+  const focused = useIsFocused();
   const [original] = useState(() => ({ name: workout.name, note: workout.note, sets }));
   const [name, setName] = useState(original.name);
   const [note, setNote] = useState(original.note);
@@ -55,8 +56,9 @@ function HistoryEditor({ workout, sets }: { workout: Workout; sets: WorkoutSet[]
   const [error, setError] = useState('');
   const saveInFlight = useRef(false);
 
-  const completed = original.sets.filter(set => draft[set.id].completed).length;
-  const dirty = name !== original.name || note !== original.note || original.sets.some(set => {
+  const deletedSetIds = original.sets.filter(set => draft[set.id].deleted).map(set => set.id);
+  const completed = original.sets.filter(set => !draft[set.id].deleted && draft[set.id].completed).length;
+  const dirty = deletedSetIds.length > 0 || name !== original.name || note !== original.note || original.sets.some(set => {
     const values = draft[set.id];
     return values.weight !== formatWeightValue(set.weight, weightUnit) || values.target !== String(set.reps) || values.completed !== !!set.completed || values.rpe !== (set.rpe ?? null);
   });
@@ -80,10 +82,15 @@ function HistoryEditor({ workout, sets }: { workout: Workout; sets: WorkoutSet[]
       { text: '放弃修改', style: 'destructive', onPress: () => navigation.dispatch(data.action) },
     ]);
   });
-  useEffect(() => { if (saved) back(); }, [back, saved]);
+  // A link can cover this editor while SQLite is committing. Only leave our own screen.
+  useEffect(() => { if (saved && focused) back(); }, [back, focused, saved]);
 
-  function updateSet(id: string, patch: Partial<SetDraft>) {
-    setDraft(current => ({ ...current, [id]: { ...current[id], ...patch } }));
+  function updateSet(id: string, patch: Partial<SetDraft> | ((set: SetDraft) => Partial<SetDraft>)) {
+    setDraft(current => {
+      const set = current[id];
+      const changes = typeof patch === 'function' ? patch(set) : patch;
+      return { ...current, [id]: { ...set, ...changes } };
+    });
     setError('');
   }
 
@@ -95,24 +102,35 @@ function HistoryEditor({ workout, sets }: { workout: Workout; sets: WorkoutSet[]
     const nextSets = [];
     for (const set of original.sets) {
       const values = draft[set.id];
+      if (values.deleted) continue;
       const group = `「${exerciseNames.get(set.exerciseId) ?? '未知动作'}」${setTitle(ordinals.get(set.id))}`;
       const unit = set.unit === 'seconds' ? '秒' : '次';
-      const weight = values.weight === formatWeightValue(set.weight, weightUnit) ? set.weight : parseWeightInput(values.weight, weightUnit);
+      const weight = parseWeightInput(values.weight, weightUnit, set.weight);
       const reps = readValue(values.target, set.reps, true, 1000);
       if (weight === null) return setError(`${group}的重量超出允许范围。`);
       if (reps === null) return setError(`${group}的目标须为 0–1000 ${unit}的整数。`);
       if (values.completed && reps <= 0) return setError(`${group}已标记完成，目标须大于 0 ${unit}。`);
-      nextSets.push({ id: set.id, weight, reps, completed: values.completed ? 1 : 0, rpe: values.rpe });
+      // Keep every row ID for stale-edit checks, but only submit fields changed in this editor.
+      nextSets.push({
+        id: set.id,
+        weight: weight === set.weight ? undefined : weight,
+        reps: reps === set.reps ? undefined : reps,
+        completed: values.completed === !!set.completed ? undefined : Number(values.completed),
+        rpe: values.rpe === (set.rpe ?? null) ? undefined : values.rpe,
+      });
     }
     saveInFlight.current = true;
     setSaving(true);
     setError('');
     try {
-      await editFinishedWorkout(workout.id, { name, note, sets: nextSets });
+      await editFinishedWorkout(workout.id, {
+        name: name === original.name ? undefined : name,
+        note: note === original.note ? undefined : note,
+        sets: nextSets, deletedSetIds,
+      });
       setSaved(true);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '保存失败，请重试。');
-    } finally {
       saveInFlight.current = false;
       setSaving(false);
     }
@@ -140,13 +158,16 @@ function HistoryEditor({ workout, sets }: { workout: Workout; sets: WorkoutSet[]
               const timed = set.unit === 'seconds';
               const ordinal = ordinals.get(set.id);
               const label = `${exerciseName}${setTitle(ordinal)}`;
+              if (values.deleted) return <Button key={set.id} label={`${setTitle(ordinal)} 待删除 · 撤销`} accessibilityLabel={`撤销删除${label}`}
+                variant="secondary" size="sm" disabled={saving} onPress={() => updateSet(set.id, { deleted: false })} />;
               return <View key={set.id} style={[styles.set, ordinal?.warmup && styles.warmup]}>
                 <View style={styles.setHeader}>
                   <Text style={styles.setNumber}>{ordinal?.warmup ? `W · ${setTitle(ordinal)}` : setTitle(ordinal)}</Text>
-                  <Pressable accessibilityRole="checkbox" accessibilityLabel={`${label}完成状态`} accessibilityState={{ checked: values.completed, disabled: saving }} disabled={saving} onPress={() => updateSet(set.id, { completed: !values.completed })} style={[styles.checkbox, values.completed && styles.checked]}>
+                  <Pressable accessibilityRole="checkbox" accessibilityLabel={`${label}完成状态`} accessibilityState={{ checked: values.completed, disabled: saving }} disabled={saving} onPress={() => updateSet(set.id, current => ({ completed: !current.completed }))} style={[styles.checkbox, values.completed && styles.checked]}>
                     <Ionicons name={values.completed ? 'checkmark-circle' : 'ellipse-outline'} size={19} color={values.completed ? c.success : c.textMuted} />
                     <Text style={[styles.checkboxLabel, values.completed && styles.checkedLabel]}>{values.completed ? '已完成' : '未完成'}</Text>
                   </Pressable>
+                  <IconButton icon="trash-outline" label={`删除${label}`} variant="plain" color={c.danger} disabled={saving} onPress={() => updateSet(set.id, { deleted: true })} />
                 </View>
                 <View style={styles.fields}>
                   <View style={styles.flex}>
@@ -167,7 +188,7 @@ function HistoryEditor({ workout, sets }: { workout: Workout; sets: WorkoutSet[]
       {rpeSetId ? <RpePicker visible title="训练组" value={draft[rpeSetId].rpe} onClose={() => setRpeSetId(null)} onSelect={rpe => updateSet(rpeSetId, { rpe })} /> : null}
       <View style={styles.footer}>
         {error ? <Text accessibilityRole="alert" accessibilityLiveRegion="assertive" style={styles.error}>{error}</Text> : null}
-        <Text style={styles.summary}>{completed} / {original.sets.length} 组完成 · 至少保留 1 组</Text>
+        <Text style={styles.summary}>{completed} / {original.sets.length - deletedSetIds.length} 组完成 · {deletedSetIds.length ? `保存将删除 ${deletedSetIds.length} 组` : '至少保留 1 组'}</Text>
         <Button label={saving ? '正在保存…' : '保存修改'} icon="checkmark" disabled={!dirty || saving || saved || !original.sets.length} onPress={save} />
       </View>
     </KeyboardAvoidingView>

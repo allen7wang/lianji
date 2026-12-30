@@ -9,7 +9,7 @@ import { useActions, useHistory, useLibrary, useWellness } from '@/lib/data';
 import { isAccountEdition } from '@/lib/identity-account';
 import { healthStoreName, isHealthAvailable, requestHealthAccess } from '@/lib/health';
 import { ensureNotificationPermission } from '@/lib/notifications';
-import { dateLabel, type DeviceSettings } from '@/lib/types';
+import { completedSetCounts, dateLabel, type DeviceSettings } from '@/lib/types';
 import { formatWeight, formatWeightValue, parseWeightInput } from '@/lib/units';
 import { buildBodyTrend } from '@/lib/wellness-trend';
 import { Button, Card, Empty, Field, Header, IconButton, ListRow, Metric, Page, SectionTitle, Segmented, Sheet, Tag, Txt } from '@/ui/components';
@@ -23,8 +23,10 @@ const units = [{ value: 'kg', label: 'kg' }, { value: 'lb', label: 'lb' }] as co
 export default function Me() {
   const { c } = useTheme();
   const recordScope = isAccountEdition() ? '当前账号' : '本机';
+  const draftHint = `合并会保留${recordScope}已有记录，跳过备份中未结束的训练。选择「替换…」可恢复这些训练，但会覆盖${recordScope}数据。`;
   const { ready, preferences: { weightUnit }, deviceSettings, snapshot } = useLibrary();
-  const { workouts } = useHistory();
+  const { sets } = useHistory();
+  const workoutCount = useMemo(() => completedSetCounts(sets).size, [sets]);
   const { bodyEntries } = useWellness();
   const { addBodyEntry, deleteBodyEntry, exportBackupData, restoreBackup, undoLastImport, setDeviceSettings, setPreferences } = useActions();
   const [modal, setModal] = useState(false);
@@ -34,6 +36,7 @@ export default function Me() {
   const [healthAvailable, setHealthAvailable] = useState(false);
   const [pending, setPending] = useState(false);
   const operation = useRef(false);
+  const restorePrompt = useRef(0);
   useEffect(() => {
     let active = true;
     isHealthAvailable().then(value => { if (active) setHealthAvailable(value); }).catch(() => {});
@@ -45,12 +48,12 @@ export default function Me() {
   const delta = trend.weightDelta;
   const deltaValue = delta === null ? null : formatWeightValue(Math.abs(delta), weightUnit);
 
-  async function run(title: string, action: () => Promise<void>) {
+  async function run(title: string, action: () => Promise<void>, hint?: string) {
     if (operation.current) return;
     operation.current = true;
     setPending(true);
     try { await action(); }
-    catch (error) { Alert.alert(title, errorMessage(error)); }
+    catch (error) { Alert.alert(title, [errorMessage(error), hint].filter(Boolean).join('\n')); }
     finally { operation.current = false; setPending(false); }
   }
 
@@ -77,25 +80,40 @@ export default function Me() {
     void run('恢复失败', async () => {
       const summary = await restoreBackup(backup, mode);
       Alert.alert('导入完成', summary ? mergeSummaryLabel(summary).replace('本机', recordScope) : `已使用备份替换${recordScope}数据。`);
-    });
+    }, '请先核对现有记录。确认未导入后，点「从备份恢复」重试。');
+  }
+
+  // A choice retires every button on this prompt, even when it opens the next prompt.
+  function restoreChoice(action?: () => void) {
+    const prompt = restorePrompt.current;
+    return () => {
+      if (prompt !== restorePrompt.current) return;
+      restorePrompt.current++;
+      action?.();
+    };
   }
 
   function importFlow() {
     void run('无法读取备份', async () => {
+      restorePrompt.current++;
       const result = await getDocumentAsync({ type: ['application/json'], copyToCacheDirectory: true });
       if (result.canceled || !result.assets[0]) return;
       const { uri } = result.assets[0];
       const backup = parseBackup(Platform.OS === 'web' ? await (await fetch(uri)).text() : await new File(uri).text());
       const { plans, workouts, body_entries, food_entries } = backup.tables;
-      Alert.alert('恢复备份', `${dateLabel(backup.exportedAt)} 导出，含 ${plans.length} 个计划、${workouts.filter(item => item.endedAt).length} 次已完成训练、${body_entries.length} 条身体和 ${food_entries.length} 条饮食记录。合并保留${recordScope}已有记录，替换会覆盖${recordScope}数据。导入前会自动保存快照。`, [
-        { text: '取消', style: 'cancel' },
-        { text: '替换…', style: 'destructive', onPress: () => Alert.alert(`替换${recordScope}数据？`, '当前训练、计划、身体和饮食数据会被备份覆盖。', [
-          { text: '取消', style: 'cancel' },
-          { text: '替换并恢复', style: 'destructive', onPress: () => restore(backup, 'replace') },
-        ]) },
-        { text: '合并（推荐）', onPress: () => restore(backup, 'merge') },
+      const finished = workouts.filter(item => item.endedAt).length;
+      const drafts = workouts.length - finished;
+      const draftCount = drafts ? `、${drafts} 次进行中的训练` : '';
+      const hint = drafts ? draftHint : `合并保留${recordScope}已有记录，替换会覆盖${recordScope}数据。`;
+      Alert.alert('恢复备份', `${dateLabel(backup.exportedAt)} 导出，含 ${plans.length} 个计划、${finished} 次已完成训练${draftCount}、${body_entries.length} 条身体和 ${food_entries.length} 条饮食记录。\n${hint}导入前会自动保存快照。`, [
+        { text: '取消', style: 'cancel', onPress: restoreChoice() },
+        { text: '替换…', style: 'destructive', onPress: restoreChoice(() => Alert.alert(`替换${recordScope}数据？`, '当前训练、计划、身体和饮食数据会被备份覆盖。', [
+          { text: '取消', style: 'cancel', onPress: restoreChoice() },
+          { text: '替换并恢复', style: 'destructive', onPress: restoreChoice(() => restore(backup, 'replace')) },
+        ])) },
+        { text: '合并（推荐）', onPress: restoreChoice(() => restore(backup, 'merge')) },
       ]);
-    });
+    }, '未导入任何记录。请选择与当前版本兼容的练迹备份。若文件损坏，请在原设备重新导出。');
   }
 
   function changeSetting(key: keyof DeviceSettings, enabled: boolean) {
@@ -132,7 +150,7 @@ export default function Me() {
     {weightPoints.length >= 2 ? <WellnessTrendChart description="体重趋势" points={weightPoints} unit={weightUnit} /> : null}
     {fatPoints.length >= 2 ? <WellnessTrendChart description="体脂率趋势" points={fatPoints} unit="%" /> : null}
     <Card style={{ flexDirection: 'row', gap: space.xl }}>
-      <Metric value={String(workouts.length)} label="累计训练" />
+      <Metric value={String(workoutCount)} label="累计训练" />
       <Metric value={String(bodyEntries.length)} label="身体记录" />
     </Card>
     <SectionTitle title="身体记录" action={ready ? '新增' : undefined} onAction={() => setModal(true)} />
@@ -166,7 +184,7 @@ export default function Me() {
     <SectionTitle title="数据与备份" />
     <Button label="训练明细 CSV" icon="grid-outline" variant="secondary" disabled={!ready || pending} onPress={() => router.push('/workout-export')} />
     <Card>
-      <Txt tone="muted">备份可在各端导入。合并时保留{recordScope}已有记录，替换前会自动保存快照。</Txt>
+      <Txt tone="muted">备份包含已保存的训练进度。{draftHint}导入前会自动保存快照。</Txt>
       <Button label="导出备份" icon="share-outline" variant="secondary" disabled={!ready || pending} onPress={exportFlow} />
       <Button label="从备份恢复" icon="download-outline" variant="secondary" disabled={!ready || pending} onPress={importFlow} />
       {snapshot ? <ListRow title="撤销上次导入" subtitle={`${dateLabel(snapshot.createdAt)} · ${snapshot.reason === 'merge' ? '合并' : '替换'}前的快照`} divider={false} onPress={() => {

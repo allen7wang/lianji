@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Pressable, View } from 'react-native';
-import { localDayKey } from '@/lib/training-progress';
-import type { Workout } from '@/lib/types';
+import { localDayKey, workoutDayKey } from '@/lib/training-progress';
+import { calendarDate, type Workout } from '@/lib/types';
 import { Card, Txt } from './components';
 import { makeStyles, space, useTheme } from './theme';
 
@@ -63,7 +63,7 @@ export function TrainingProgressChart({ description, points, unit, kind = 'line'
   const slot = width / points.length;
   const y = (value: number) => INSET + (1 - (value - min) / (max - min)) * (PLOT_HEIGHT - INSET * 2);
   const xs = points.map((_, index) => (index + 0.5) * slot);
-  const isToday = (point: ChartPoint) => localDayKey(new Date(point.workout.startedAt)) === todayKey;
+  const isToday = (point: ChartPoint) => workoutDayKey(point.workout.startedAt) === todayKey;
   const barWidth = Math.min(24, slot * 0.5);
   const baseline = y(min);
 
@@ -104,7 +104,7 @@ export function TrainingProgressChart({ description, points, unit, kind = 'line'
         </> : null}
         <View style={s.columns}>
           {points.map(point => {
-            const date = new Date(point.workout.startedAt);
+            const date = calendarDate(point.workout.startedAt);
             return <Pressable key={point.workout.id} accessibilityRole="button" accessibilityLabel={`${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日，${point.workout.name}，${point.label} ${unit}`} accessibilityHint="查看这次训练"
               onPress={() => onOpenWorkout(point.workout.id)} style={({ pressed }) => [s.column, pressed && s.columnPressed]} />;
           })}
@@ -113,7 +113,7 @@ export function TrainingProgressChart({ description, points, unit, kind = 'line'
     </View>
     <View style={s.dates} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
       {points.map((point, index) => {
-        const date = new Date(point.workout.startedAt);
+        const date = calendarDate(point.workout.startedAt);
         const last = index === points.length - 1;
         return <Txt key={point.workout.id} variant="caption" tone={last ? 'default' : 'muted'} numberOfLines={1} style={[s.date, last && s.dateLatest]}>
           {kind === 'bar' && isToday(point) ? '今天' : `${date.getMonth() + 1}/${date.getDate()}`}

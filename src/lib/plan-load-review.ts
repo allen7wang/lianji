@@ -1,6 +1,8 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 import { readPreferences } from './database';
 import { progressionWeight, type ProgressionAction } from './progression';
+import { finishedSessions } from './training-comparison';
+import { compareWorkoutTimes } from './training-progress';
 import { isWarmup, type Exercise, type PlanItem, type WeightUnit, type Workout, type WorkoutSet } from './types';
 import { withWriteTransaction } from './write-transaction';
 
@@ -18,9 +20,16 @@ export type LoadReview = {
 };
 
 export function latestPlanSessions(workouts: Workout[], planId: string) {
-  return workouts.filter(w => w.planId === planId && w.endedAt)
-    .sort((a, b) => Date.parse(b.endedAt!) - Date.parse(a.endedAt!) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-    .slice(0, 2);
+  return latestTwo(workouts.filter(w => w.planId === planId));
+}
+
+type PlanSession = Pick<Workout, 'id' | 'planId' | 'startedAt' | 'endedAt'>;
+
+function latestTwo<T extends PlanSession>(workouts: T[]) {
+  return finishedSessions(workouts)
+    .sort((a, b) => compareWorkoutTimes(b.end, a.end) ||
+      (a.workout.id < b.workout.id ? -1 : a.workout.id > b.workout.id ? 1 : 0))
+    .slice(0, 2).map(session => session.workout);
 }
 
 function performance(item: PlanItem, sets: WorkoutSet[]) {
@@ -46,10 +55,7 @@ export function planLoadReviews(items: PlanItem[], latest: WorkoutSet[], previou
     const result = performance(item, latest);
     if (!exercise || !result) continue;
     const action = result.met ? 'increase' : performance(item, previous)?.met === false ? 'deload' : 'hold';
-    const suggested = progressionWeight(action, result.baseline, exercise.muscle, unit);
-    // At very small loads the available increment can round a reduction up
-    // or down to zero. Keep the recorded load in either case.
-    const weight = action === 'deload' && (suggested <= 0 || suggested >= result.baseline) ? result.baseline : suggested;
+    const weight = progressionWeight(action, result.baseline, exercise.muscle, unit);
     rows.push({
       itemId: item.id, exerciseId: item.exerciseId, targetSets: item.sets, targetReps: item.reps,
       qualifyingSets: result.qualifyingSets, currentWeight: item.weight, unit, action, baseline: result.baseline,
@@ -62,10 +68,10 @@ export function planLoadReviews(items: PlanItem[], latest: WorkoutSet[], previou
 export async function applyPlanLoad(db: SQLiteDatabase, workoutId: string, expected: LoadReview) {
   const stale = '计划或训练记录已变化，请查看最新建议。';
   await withWriteTransaction(db, async tx => {
-    const sessions = await tx.getAllAsync<Workout>(`SELECT * FROM workouts
-      WHERE planId = (SELECT planId FROM workouts WHERE id = ?) AND endedAt IS NOT NULL
-      ORDER BY julianday(endedAt) DESC, id LIMIT 2`, workoutId);
-    const [latest, previous] = sessions;
+    // Discard invalid intervals before limiting to two, using the same clock rules as the preview.
+    const sessions = await tx.getAllAsync<PlanSession>(`SELECT id, planId, startedAt, endedAt FROM workouts
+      WHERE planId = (SELECT planId FROM workouts WHERE id = ?) AND endedAt IS NOT NULL`, workoutId);
+    const [latest, previous] = latestTwo(sessions);
     if (latest?.id !== workoutId || !latest.planId) throw new Error(stale);
     const items = await tx.getAllAsync<PlanItem>('SELECT * FROM plan_items WHERE planId = ? AND exerciseId = ?', latest.planId, expected.exerciseId);
     const sets = await tx.getAllAsync<WorkoutSet>('SELECT * FROM workout_sets WHERE workoutId IN (?, ?) AND exerciseId = ?', workoutId, previous?.id ?? null, expected.exerciseId);

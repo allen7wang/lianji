@@ -5,12 +5,13 @@ import { Alert, Pressable, View } from 'react-native';
 import { useActions, useActiveWorkout, useHistory, useLibrary, useWellness } from '@/lib/data';
 import { dayTotals, goalProgress } from '@/lib/nutrition';
 import { prioritizePlans } from '@/lib/plan-library';
-import { buildWeeklyTrainingActivity, localDayKey } from '@/lib/training-progress';
-import { completedScheduleKeys, scheduleStatus } from '@/lib/training-schedule';
-import { clockLabel, dateLabel, durationLabel, volumeOf, type Plan, type Workout, type WorkoutSet } from '@/lib/types';
+import { buildWeeklyTrainingActivity, compareSessionStarts, localDayKey } from '@/lib/training-progress';
+import { completedScheduleKeys, scheduleStatus, workoutScheduleDay } from '@/lib/training-schedule';
+import { clockLabel, completedSetCounts, dateLabel, durationLabel, volumeOf, type Plan, type Workout, type WorkoutSet } from '@/lib/types';
 import { formatVolume } from '@/lib/units';
 import { useNow } from '@/lib/use-now';
 import { useTrainingDate } from '@/lib/use-training-date';
+import { useWorkoutTimer } from '@/lib/workout-timer';
 import { Button, Card, Header, ListRow, Metric, Page, ProgressTrack, SectionTitle, Tag, Txt } from '@/ui/components';
 import { makeStyles, radius, space, useTheme } from '@/ui/theme';
 import { WeeklyTrainingGoal } from '@/ui/weekly-training-goal';
@@ -41,15 +42,16 @@ export default function Today() {
   const { workout: active, sets: activeSets, pending } = useActiveWorkout();
   const { foodEntries } = useWellness();
   const { startWorkout, discardWorkout } = useActions();
+  const { onWorkoutFinished } = useWorkoutTimer();
   const [starting, setStarting] = useState(false);
   const startInFlight = useRef(false);
   const now = useTrainingDate();
-  const todayKey = localDayKey(now);
   const favorites = useMemo(() => new Set(favoritePlanIds), [favoritePlanIds]);
   const quickPlans = useMemo(() => prioritizePlans(plans, favoritePlanIds).slice(0, 3), [plans, favoritePlanIds]);
   const exerciseNames = useMemo(() => new Map(exercises.map(exercise => [exercise.id, exercise.name])), [exercises]);
 
   const todaySchedule = useMemo(() => {
+    const todayKey = localDayKey(now);
     const entries = schedule.filter(entry => entry.day === todayKey);
     if (!entries.length) return [];
     const byId = new Map(plans.map(plan => [plan.id, plan]));
@@ -58,22 +60,33 @@ export default function Today() {
       const plan = byId.get(entry.planId);
       return plan ? [{ plan, status: scheduleStatus(entry, todayKey, completed) }] : [];
     });
-  }, [plans, schedule, todayKey, history]);
+  }, [plans, schedule, now, history]);
   const nextScheduled = todaySchedule.find(item => item.status === '待训练')?.plan;
 
-  const { weeks, weekCount, weekVolume, weekSets } = useMemo(() => {
-    const completedWorkouts = new Set(history.sets.filter(set => set.completed).map(set => set.workoutId));
-    const sessions = history.workouts.map(workout => ({ workout, day: localDayKey(new Date(workout.startedAt)), completedSets: completedWorkouts.has(workout.id) ? 1 : 0 }));
+  const { weeks, weekCount, weekVolume, weekSets, lastWorkout } = useMemo(() => {
+    const todayKey = localDayKey(now);
+    const counts = completedSetCounts(history.sets);
+    const sessions = history.workouts.filter(workout => counts.has(workout.id))
+      .map(workout => ({ workout, day: workoutScheduleDay(workout.startedAt), completedSets: counts.get(workout.id)! }));
     const weeks = buildWeeklyTrainingActivity(sessions, now);
     const weekDays = new Set(weeks[0].days.map(day => day.key));
-    const weekIds = new Set(sessions.filter(session => weekDays.has(session.day) && session.day <= todayKey && session.completedSets).map(session => session.workout.id));
+    const weekIds = new Set<string>();
+    let weekSets = 0;
+    // Imported offsets and new UTC starts can sort differently as text in SQLite.
+    let latest = sessions[0];
+    for (const session of sessions) {
+      if (compareSessionStarts(session, latest) > 0) latest = session;
+      if (weekDays.has(session.day) && session.day <= todayKey) {
+        weekIds.add(session.workout.id);
+        weekSets += session.completedSets;
+      }
+    }
     const weekSetList = history.sets.filter(set => weekIds.has(set.workoutId));
-    return { weeks, weekCount: weekIds.size, weekVolume: volumeOf(weekSetList), weekSets: weekSetList.filter(set => set.completed).length };
-  }, [history, now, todayKey]);
+    return { weeks, weekCount: weekIds.size, weekVolume: volumeOf(weekSetList), weekSets, lastWorkout: latest?.workout };
+  }, [history, now]);
 
   const nutrition = useMemo(() => dayTotals(foodEntries, now), [foodEntries, now]);
   const calorieProgress = goalProgress(nutrition.calories, preferences.calorieGoal);
-  const lastWorkout = history.workouts[0];
   const firstWorkout = ready && !lastWorkout;
 
   const planSummary = (plan: Plan) => {
@@ -88,14 +101,14 @@ export default function Today() {
       Alert.alert('有进行中的训练', `「${active.name}」尚未结束。${planName ? `开始「${planName}」` : '开始新的训练'}需要先放弃它，其中已记录的组数不会保存。`, [
         { text: '取消', style: 'cancel' },
         { text: '继续当前训练', onPress: () => router.push('/workout') },
-        { text: '放弃并开始', style: 'destructive', onPress: () => { (async () => { await discardWorkout(active.id); await startWorkout(planId); router.push('/workout'); })().catch(() => Alert.alert('无法开始训练', '请重试。')); } },
+        { text: '放弃并开始', style: 'destructive', onPress: () => { (async () => { await discardWorkout(active.id, onWorkoutFinished); await startWorkout(planId); router.push('/workout'); })().catch(() => Alert.alert('无法开始训练', '请重试。')); } },
       ]);
       return;
     }
     startInFlight.current = true;
     setStarting(true);
     try {
-      await startWorkout(planId);
+      if (!active) await startWorkout(planId);
       router.push('/workout');
     } catch {
       Alert.alert('无法开始训练', '请确认计划仍可用后重试。');
@@ -150,7 +163,8 @@ export default function Today() {
       <SectionTitle title="今日安排" action="全部安排" onAction={() => router.push('/training-schedule')} />
       <Card style={s.listCard}>
         {todaySchedule.map(({ plan, status }, index) => {
-          const running = active?.planId === plan.id && status === '待训练';
+          const running = active?.planId === plan.id && status === '待训练'
+            && workoutScheduleDay(active.startedAt) === localDayKey(now);
           return <ListRow key={plan.id} title={plan.name} subtitle={running ? '进行中' : status} divider={index < todaySchedule.length - 1}
             icon={status === '已完成' ? 'checkmark-circle' : 'calendar-outline'} iconTone={status === '已完成' ? 'success' : running ? 'accent' : 'default'}
             right={status === '待训练' ? <Button label={running ? '继续' : '开始'} size="sm" variant={running ? 'primary' : 'secondary'} disabled={starting || !!(active && !running)} onPress={() => running ? router.push('/workout') : begin(plan.id, plan.name)} /> : <Tag label={status} tone={status === '已完成' ? 'success' : 'neutral'} />} />;
@@ -182,8 +196,10 @@ export default function Today() {
         {quickPlans.map((plan, index) => {
           const summary = planSummary(plan);
           const favorite = favorites.has(plan.id);
-          return <ListRow key={plan.id} title={plan.name} subtitle={`${summary.count} 个动作 · ${summary.names}`} divider={index < quickPlans.length - 1}
-            icon={favorite ? 'star' : 'albums-outline'} iconTone={favorite ? 'accent' : 'default'} accessibilityLabel={`${favorite ? '常用计划，' : ''}开始「${plan.name}」训练`}
+          const resume = active?.planId === plan.id ? `继续「${active.name}」训练` : null;
+          const action = resume ?? `开始「${plan.name}」训练`;
+          return <ListRow key={plan.id} title={plan.name} subtitle={resume ?? `${summary.count} 个动作 · ${summary.names}`} divider={index < quickPlans.length - 1}
+            icon={favorite ? 'star' : 'albums-outline'} iconTone={favorite ? 'accent' : 'default'} accessibilityLabel={`${favorite ? '常用计划，' : ''}${action}`}
             onPress={() => begin(plan.id, plan.name)} right={<Ionicons name="play-circle" size={28} color={c.accentText} />} />;
         })}
       </Card>

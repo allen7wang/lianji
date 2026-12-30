@@ -5,7 +5,7 @@ import { ActivityIndicator, Alert, FlatList, Modal, Pressable, Text, View } from
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useActions, useActiveWorkout, useHistory, useLibrary } from '@/lib/data';
 import { localDayKey, mondayOf } from '@/lib/training-progress';
-import { completedScheduleKeys, parseScheduleDay, scheduleKey, scheduleStatus, type ScheduledTraining } from '@/lib/training-schedule';
+import { completedScheduleKeys, parseScheduleDay, scheduleKey, scheduleStatus, workoutScheduleDay, type ScheduledTraining } from '@/lib/training-schedule';
 import type { Plan } from '@/lib/types';
 import { useTrainingDate } from '@/lib/use-training-date';
 import { Badge, Button, Card, Empty, Field, IconButton, Page, Sheet, Txt } from '@/ui/components';
@@ -32,10 +32,10 @@ export default function TrainingSchedule() {
   const { day, planId } = useLocalSearchParams<{ day?: string | string[]; planId?: string | string[] }>();
   const requestedDay = Array.isArray(day) ? day[0] : day;
   const preferredPlanId = Array.isArray(planId) ? planId[0] : planId;
-  return <ScheduleContent key={JSON.stringify([requestedDay, preferredPlanId])} initialDate={parseScheduleDay(requestedDay)} preferredPlanId={preferredPlanId} />;
+  return <ScheduleContent key={JSON.stringify([requestedDay, preferredPlanId])} initialDay={requestedDay} preferredPlanId={preferredPlanId} />;
 }
 
-function ScheduleContent({ initialDate, preferredPlanId }: { initialDate: Date | null; preferredPlanId?: string }) {
+function ScheduleContent({ initialDay, preferredPlanId }: { initialDay?: string; preferredPlanId?: string }) {
   const styles = useStyles();
   const { c } = useTheme();
   const { ready, plans, schedule } = useLibrary();
@@ -43,16 +43,19 @@ function ScheduleContent({ initialDate, preferredPlanId }: { initialDate: Date |
   const { schedulePlan, unschedulePlan, moveSchedule, startWorkout } = useActions();
   const { workout: active } = useActiveWorkout();
   const today = useTrainingDate();
-  const [selectedDate, setSelectedDate] = useState<Date | null>(initialDate);
+  const [selectedDay, setSelectedDay] = useState(initialDay);
   const [showPicker, setShowPicker] = useState(false);
   const [moving, setMoving] = useState<ScheduledTraining | null>(null);
   const [target, setTarget] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const pending = useRef(false);
-  const date = selectedDate ?? today;
-  const todayKey = localDayKey(today);
+  const date = parseScheduleDay(selectedDay) ?? today;
+  const { todayKey, completed } = useMemo(() => ({
+    todayKey: localDayKey(today), completed: completedScheduleKeys(workouts, workoutSets),
+  }), [workouts, workoutSets, today]);
   const dayKey = localDayKey(date);
+  const activeDay = active && workoutScheduleDay(active.startedAt);
   const canAssign = dayKey >= todayKey;
   const start = mondayOf(date);
   const entriesByDay = useMemo(() => {
@@ -64,7 +67,6 @@ function ScheduleContent({ initialDate, preferredPlanId }: { initialDate: Date |
     }
     return grouped;
   }, [schedule]);
-  const completed = useMemo(() => completedScheduleKeys(workouts, workoutSets), [workouts, workoutSets]);
   const dayEntries = entriesByDay.get(dayKey) ?? [];
   const planById = useMemo(() => new Map(plans.map(plan => [plan.id, plan])), [plans]);
   const assigned = new Set(dayEntries.map(entry => entry.planId));
@@ -76,7 +78,7 @@ function ScheduleContent({ initialDate, preferredPlanId }: { initialDate: Date |
 
   function selectDate(next: Date | null) {
     if (pending.current) return;
-    setSelectedDate(next);
+    setSelectedDay(next ? localDayKey(next) : undefined);
     setError('');
   }
 
@@ -109,6 +111,14 @@ function ScheduleContent({ initialDate, preferredPlanId }: { initialDate: Date |
       return;
     }
     if (await updateSchedule(() => schedulePlan(dayKey, plan.id), '无法添加安排，请重试。')) setShowPicker(false);
+  }
+
+  async function startEntry(entry: ScheduledTraining) {
+    if (active?.planId !== entry.planId) return startWorkout(entry.planId);
+    if (activeDay !== entry.day) {
+      throw new Error(`「${active.name}」于 ${activeDay} 开始，完成后计入开始日。请先结束这次训练，再开始今天的安排。`);
+    }
+    return active.id;
   }
 
   function confirmRemoval(entry: ScheduledTraining, name: string) {
@@ -157,15 +167,16 @@ function ScheduleContent({ initialDate, preferredPlanId }: { initialDate: Date |
         {dayEntries.length === 0 ? <Card><Text style={styles.muted}>这一天没有安排训练。</Text></Card> : dayEntries.map(entry => {
           const status = scheduleStatus(entry, todayKey, completed);
           const name = planById.get(entry.planId)?.name ?? '未知计划';
-          const started = active?.planId === entry.planId && localDayKey(new Date(active.startedAt)) === entry.day;
+          const started = active?.planId === entry.planId && activeDay === entry.day;
+          const resume = status === '待训练' && started ? active : null;
           return <Card key={scheduleKey(entry)} style={styles.entry}>
             <View style={styles.entryIcon}><Ionicons name={status === '已完成' ? 'checkmark-circle-outline' : 'calendar-outline'} color={c.accent} size={22} /></View>
             <View style={styles.entryContent}>
               <Text style={styles.planName}>{name}</Text>
-              <Text style={[styles.status, status === '已完成' && styles.done, status === '待训练' && styles.due]}>{status}</Text>
+              <Text style={[styles.status, status === '已完成' && styles.done, status === '待训练' && styles.due]}>{resume ? `继续「${resume.name}」` : status}</Text>
             </View>
-            {status === '待训练' ? <IconButton icon="play" label={`开始${name}`} disabled={saving} onPress={() => {
-              void startWorkout(entry.planId).then(() => router.push('/workout')).catch(cause => {
+            {status === '待训练' ? <IconButton icon="play" label={resume ? `继续${resume.name}` : `开始${name}`} disabled={saving} onPress={() => {
+              void startEntry(entry).then(() => router.push('/workout')).catch(cause => {
                 Alert.alert('无法开始训练', cause instanceof Error ? cause.message : '请再试一次。', [
                   { text: '取消', style: 'cancel' },
                   { text: '查看进行中的训练', onPress: () => router.push('/workout') },
@@ -196,7 +207,7 @@ function ScheduleContent({ initialDate, preferredPlanId }: { initialDate: Date |
         {!!error && <Txt tone="danger" accessibilityRole="alert">{error}</Txt>}
         <Button label="确认改期" loading={saving} disabled={!targetValid || duplicate} onPress={async () => {
           if (await updateSchedule(() => moveSchedule(moving, target), '改期失败，请重试。')) {
-            setMoving(null); setSelectedDate(parseScheduleDay(target));
+            setMoving(null); setSelectedDay(target);
           }
         }} />
       </Sheet>}

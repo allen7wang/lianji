@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { memo, useState } from 'react';
 import { Pressable, View } from 'react-native';
-import { targetLabel, type TrainingUnit, type WeightUnit, type Workout, type WorkoutSet } from '@/lib/types';
+import { calendarDate, targetLabel, type TrainingUnit, type WeightUnit, type Workout, type WorkoutSet } from '@/lib/types';
 import { formatWeight } from '@/lib/units';
 import { Txt } from './components';
 import { makeStyles, radius, space, useTheme } from './theme';
@@ -17,11 +17,11 @@ function setLabel(set: WorkoutSet, unit: TrainingUnit, weightUnit: WeightUnit) {
 }
 
 function sessionDate(startedAt: string) {
-  const date = new Date(startedAt);
+  const date = calendarDate(startedAt);
   return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`;
 }
 
-export const PreviousTraining = memo(function PreviousTraining({ exerciseName, entries, weightUnit }: { exerciseName: string; entries: PreviousTrainingEntry[]; weightUnit: WeightUnit }) {
+export const PreviousTraining = memo(function PreviousTraining({ exerciseName, entries, numbers, weightUnit }: { exerciseName: string; entries: PreviousTrainingEntry[]; numbers: ReadonlyMap<string, number>; weightUnit: WeightUnit }) {
   const s = useStyles();
   const { c } = useTheme();
   const [expanded, setExpanded] = useState(false);
@@ -41,8 +41,8 @@ export const PreviousTraining = memo(function PreviousTraining({ exerciseName, e
     {expanded ? <View style={s.details}>
       {entries.map(({ unit, workout, sets }) => <View key={unit} style={s.session}>
         <Txt variant="caption" tone="muted">{unitLabels[unit]} · {sessionDate(workout.startedAt)} · {workout.name}</Txt>
-        {sets.map((set, index) => <View key={set.id} style={s.set}>
-          <Txt variant="caption" tone="muted">第 {index + 1} 组</Txt>
+        {sets.map(set => <View key={set.id} style={s.set}>
+          <Txt variant="caption" tone="muted">第 {numbers.get(set.id)} 组</Txt>
           <Txt variant="caption" style={{ fontWeight: '800', fontVariant: ['tabular-nums'] }}>{setLabel(set, unit, weightUnit)}{set.rpe != null ? ` · RPE ${set.rpe}` : ''}</Txt>
         </View>)}
       </View>)}

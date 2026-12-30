@@ -4,6 +4,7 @@ import { Platform, View } from 'react-native';
 import { useHistory, useLibrary } from '@/lib/data';
 import { saveTextFile } from '@/lib/save-text-file';
 import { reviewCsv, reviewSchedule, type trainingReview } from '@/lib/training-review';
+import { workoutTimeLabel } from '@/lib/types';
 import { Button, Card, Txt } from './components';
 
 type Review = NonNullable<ReturnType<typeof trainingReview>>;
@@ -13,10 +14,9 @@ export function ReviewDay({ day }: { day: Day }) {
   return <View style={{ gap: 6 }}>
     <Txt variant="bodyStrong">{day.date} · {day.sessions} 场 · {day.sets} 组</Txt>
     {day.entries.map(entry => {
-      const date = new Date(entry.startedAt);
-      const time = [date.getHours(), date.getMinutes()].map(v => String(v).padStart(2, '0')).join(':');
-      return <Button key={entry.id} label={time + ' · ' + entry.name + ' · ' + entry.sets + ' 组'} variant="secondary"
-        accessibilityLabel={'查看训练详情 ' + time + ' ' + entry.name}
+      const time = workoutTimeLabel(entry.startedAt);
+      return <Button key={entry.id} label={(time ? time + ' · ' : '') + entry.name + ' · ' + entry.sets + ' 组'} variant="secondary"
+        accessibilityLabel={'查看训练详情 ' + (time ? time + ' ' : '') + entry.name}
         onPress={() => router.push({ pathname: '/history/[id]', params: { id: entry.id } })} />;
     })}
     {!day.sessions && <Txt tone="muted">当天没有完成的正式组。</Txt>}

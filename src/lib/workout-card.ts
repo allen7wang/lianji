@@ -1,4 +1,4 @@
-import { localDayKey } from './training-progress';
+import { workoutDayKey } from './training-progress';
 import { durationLabel, isWarmup, volumeOf, type Exercise, type WeightUnit, type Workout, type WorkoutSet } from './types';
 import { formatVolume } from './units';
 
@@ -38,7 +38,7 @@ export function buildWorkoutCard(workout: Workout, sets: WorkoutSet[], exercises
   const rows = options.showExercises ? [...groups.values()].slice(0, 5) : [];
   return {
     title: options.showName && workout.name.trim() ? workout.name.trim() : '训练回顾',
-    day: localDayKey(new Date(workout.startedAt)), duration: durationLabel(workout.startedAt, workout.endedAt),
+    day: workoutDayKey(workout.startedAt), duration: durationLabel(workout.startedAt, workout.endedAt),
     workingSets: working.length, volume: `${formatVolume(volumeOf(working), unit)} ${unit} × 次`,
     timedSeconds, exerciseCount: groups.size, rows, omitted: options.showExercises ? groups.size - rows.length : 0,
   };

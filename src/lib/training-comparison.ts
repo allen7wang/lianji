@@ -1,3 +1,4 @@
+import { compareWorkoutTimes, workoutTime } from './training-progress';
 import { isWarmup, volumeOf, type TrainingUnit, type Workout, type WorkoutSet } from './types';
 
 export type PreviousExerciseTraining = { workout: Workout; sets: WorkoutSet[] };
@@ -15,17 +16,24 @@ export type WorkoutComparison = {
   previous: WorkoutTotals;
 };
 
-function earlierWorkouts(current: Workout, workouts: Workout[]) {
-  const currentStart = Date.parse(current.startedAt);
-  if (!Number.isFinite(currentStart)) return [];
-
-  const eligible = workouts.flatMap(workout => {
-    if (workout.id === current.id || !workout.endedAt) return [];
-    const start = Date.parse(workout.startedAt);
-    const end = Date.parse(workout.endedAt);
-    return start <= end && end <= currentStart ? [{ workout, start, end }] : [];
+export function finishedSessions<T extends Pick<Workout, 'startedAt' | 'endedAt'>>(workouts: T[]) {
+  return workouts.flatMap(workout => {
+    if (!workout.endedAt) return [];
+    const start = workoutTime(workout.startedAt);
+    // A same-day end without a clock can only be placed as early as the known start.
+    const end = workout.endedAt === start.day ? start : workoutTime(workout.endedAt);
+    return compareWorkoutTimes(start, end) <= 0 ? [{ workout, start, end }] : [];
   });
-  return eligible.sort((a, b) => b.start - a.start || b.end - a.end || a.workout.id.localeCompare(b.workout.id))
+}
+
+export function earlierWorkouts(current: Workout, workouts: Workout[]) {
+  const currentStart = workoutTime(current.startedAt);
+  if (!Number.isFinite(currentStart.ms)) return [];
+
+  const eligible = finishedSessions(workouts).filter(({ workout, end }) =>
+    workout.id !== current.id && compareWorkoutTimes(end, currentStart) <= 0);
+  return eligible.sort((a, b) => compareWorkoutTimes(b.start, a.start) ||
+    compareWorkoutTimes(b.end, a.end) || a.workout.id.localeCompare(b.workout.id))
     .map(item => item.workout);
 }
 

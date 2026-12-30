@@ -1,4 +1,4 @@
-import { localDayKey, plusDays } from './training-progress';
+import { localDayKey, plusDays, workoutDayKey } from './training-progress';
 import { completedScheduleKeys, scheduleKey, scheduleStatus, type ScheduledTraining } from './training-schedule';
 import { isWarmup, type Workout, type WorkoutSet } from './types';
 
@@ -30,8 +30,8 @@ export function trainingReview(workouts: Workout[], sets: WorkoutSet[], today: D
   for (const w of workouts) {
     const n = working.get(w.id);
     if (!n || !w.endedAt || !Number.isFinite(Date.parse(w.startedAt)) || !(Date.parse(w.endedAt) >= Date.parse(w.startedAt))) continue;
-    const date = localDayKey(new Date(w.startedAt));
-    if (date > current || localDayKey(new Date(w.endedAt)) > current) continue;
+    const date = workoutDayKey(w.startedAt);
+    if (date > current || workoutDayKey(w.endedAt) > current) continue;
     working.delete(w.id);
     const record = records.get(date) ?? empty();
     record.entries.push({ id: w.id, name: w.name, startedAt: w.startedAt, sets: n });

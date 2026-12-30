@@ -17,9 +17,12 @@ export function formatWeightValue(kg: number, unit: WeightUnit) {
 export const formatWeight = (kg: number, unit: WeightUnit) => `${formatWeightValue(kg, unit)} ${unit}`;
 
 /** Parses text typed in the chosen unit and returns kilograms, or null when out of range. */
-export function parseWeightInput(text: string, unit: WeightUnit): number | null {
-  const value = Number(text.trim().replace(',', '.'));
-  if (!text.trim() || !Number.isFinite(value) || value < 0) return null;
+export function parseWeightInput(text: string, unit: WeightUnit, originalKg?: number): number | null {
+  const normalized = text.trim().replace(',', '.');
+  const value = Number(normalized);
+  if (!normalized || !Number.isFinite(value) || value < 0) return null;
+  // Compare before conversion so reformatting a rounded display preserves the exact stored kg.
+  if (originalKg !== undefined && value === Number(formatWeightValue(originalKg, unit))) return originalKg;
   const kg = unit === 'lb' ? lbToKg(value) : value;
   if (kg > MAX_WEIGHT_KG + 1e-9) return null;
   // Keep enough precision that lb values survive a round trip.
@@ -40,6 +43,7 @@ const compact = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1, notat
 
 /** Training volume (weight × reps) in the display unit, compact for large totals. */
 export function formatVolume(kg: number, unit: WeightUnit) {
-  const value = unit === 'lb' ? kgToLb(kg) : kg;
+  // Ignore floating-point noise at rounding boundaries, e.g. 7.6 × 9 + 2.3 × 7 = 84.5.
+  const value = Number((unit === 'lb' ? kgToLb(kg) : kg).toFixed(9));
   return value >= 10000 ? compact.format(value) : Math.round(value).toLocaleString('zh-CN');
 }

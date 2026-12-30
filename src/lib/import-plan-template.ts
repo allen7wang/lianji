@@ -1,7 +1,7 @@
 import { withWriteTransaction } from './write-transaction';
 import type { SQLiteDatabase } from 'expo-sqlite';
 import { id, type Exercise } from './types';
-import { templateDrafts, trainingPrograms, type TrainingProgram } from './plan-templates';
+import { templateDrafts, templatePlanId, trainingPrograms, type TrainingProgram } from './plan-templates';
 import { buildProgramCalendar, type CalendarPattern } from './program-calendar';
 import { localDayKey } from './training-progress';
 
@@ -12,22 +12,25 @@ function getProgram(programId: string) {
 }
 
 async function addMissingPlans(db: SQLiteDatabase, program: TrainingProgram) {
+  // A restored day can use custom exercises in place of missing template defaults.
+  const missing = [];
+  for (const day of program.days) {
+    const existing = await db.getFirstAsync('SELECT id FROM plans WHERE id = ?', templatePlanId(program.id, day.id));
+    if (!existing) missing.push(day);
+  }
+  if (!missing.length) return 0;
   const exercises = await db.getAllAsync<Exercise>('SELECT * FROM exercises');
-  const drafts = templateDrafts(program, exercises);
+  const drafts = templateDrafts({ ...program, days: missing }, exercises);
   const created = Date.now();
-  let added = 0;
   for (const [index, draft] of drafts.entries()) {
-    const existing = await db.getFirstAsync('SELECT id FROM plans WHERE id = ?', draft.id);
-    if (existing) continue;
     await db.runAsync('INSERT INTO plans (id, name, note, createdAt) VALUES (?, ?, ?, ?)',
       draft.id, draft.name, draft.note, new Date(created - index).toISOString());
     for (const [sortOrder, item] of draft.items.entries()) {
       await db.runAsync('INSERT INTO plan_items (id, planId, exerciseId, sortOrder, sets, reps, weight, unit, restSeconds) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
         id(), draft.id, item.exerciseId, sortOrder, item.sets, item.reps, item.weight, item.unit ?? 'reps', item.restSeconds ?? 90);
     }
-    added++;
   }
-  return added;
+  return drafts.length;
 }
 
 export async function importPlanTemplate(db: SQLiteDatabase, programId: string) {

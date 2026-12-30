@@ -4,10 +4,10 @@ import { useMemo, useRef, useState } from 'react';
 import { Alert, Text, View } from 'react-native';
 import { formatVolume, formatWeight } from '@/lib/units';
 import { bestOneRepMax, formatOneRepMax, RpeTag, setOrdinals, setTitle, toDisplayWeight } from '@/ui/set-display';
-import { useActions, useHistory, useLibrary } from '@/lib/data';
+import { useActions, useActiveWorkout, useHistory, useLibrary } from '@/lib/data';
 import { findWorkoutComparison, type WorkoutComparison } from '@/lib/training-comparison';
 import { buildTrainingProgress, workoutMilestones } from '@/lib/training-progress';
-import { dateLabel, durationLabel, isWarmup, targetLabel, volumeOf } from '@/lib/types';
+import { calendarDate, durationLabel, isCompletedSet, isWarmup, targetLabel, volumeOf, workoutStartLabel } from '@/lib/types';
 import { Button, Card, Header, IconButton, Metric, Page, SectionTitle } from '@/ui/components';
 import { makeStyles, useTheme } from '@/ui/theme';
 import { PlanLoadReview } from '@/ui/plan-load-review';
@@ -26,13 +26,15 @@ export default function HistoryDetail() {
   const { id, saved } = useLocalSearchParams<{ id: string; saved?: string }>();
   const { ready, exercises, preferences: { weightUnit } } = useLibrary();
   const { workouts, sets: workoutSets } = useHistory();
+  const { workout: active, noteSaveFailed } = useActiveWorkout();
   const { deleteWorkout, repeatWorkout } = useActions();
   const [starting, setStarting] = useState(false);
   const startInFlight = useRef(false);
   const workout = workouts.find(item => item.id === id && item.endedAt);
-  const sets = useMemo(() => workoutSets.filter(set => set.workoutId === id && set.completed), [id, workoutSets]);
+  const allSets = useMemo(() => workoutSets.filter(set => set.workoutId === id), [id, workoutSets]);
+  const sets = useMemo(() => allSets.filter(isCompletedSet), [allSets]);
   const comparison = useMemo(() => workout ? findWorkoutComparison(workout, workouts, workoutSets) : null, [workout, workouts, workoutSets]);
-  const canSavePlan = sets.some(set => !isWarmup(set) && Number.isFinite(set.reps) && set.reps > 0);
+  const canSavePlan = sets.some(set => !isWarmup(set));
   const milestones = useMemo(() => {
     if (!workout || !sets.length) return [];
     const exerciseIds = new Set(sets.map(set => set.exerciseId));
@@ -53,10 +55,13 @@ export default function HistoryDetail() {
     startInFlight.current = true;
     setStarting(true);
     try {
-      if (await repeatWorkout(workout.id)) {
+      if (!active && await repeatWorkout(workout.id)) {
         router.replace('/workout');
       } else {
-        Alert.alert('有进行中的训练', '完成或放弃当前训练后，可以从这条记录再练一次。', [
+        const message = noteSaveFailed
+          ? '当前训练的笔记未保存。请先返回训练复制笔记，再重试结束训练。'
+          : '完成或放弃当前训练后，可以从这条记录再练一次。';
+        Alert.alert('有进行中的训练', message, [
           { text: '取消', style: 'cancel' },
           { text: '继续当前训练', onPress: () => router.push('/workout') },
         ]);
@@ -68,7 +73,8 @@ export default function HistoryDetail() {
       setStarting(false);
     }
   };
-  const confirmDelete = () => Alert.alert('删除训练记录', '删除后无法恢复，确定继续？', [
+  const started = workoutStartLabel(workout.startedAt);
+  const confirmDelete = () => Alert.alert('删除训练记录', `${started} · ${workout.name}\n删除后无法恢复，确定继续？`, [
     { text: '取消', style: 'cancel' },
     { text: '删除', style: 'destructive', onPress: async () => {
       try {
@@ -88,7 +94,7 @@ export default function HistoryDetail() {
         <IconButton icon="trash-outline" label="删除训练记录" color={c.danger} onPress={confirmDelete} />
       </View>
     </View>
-    <Header eyebrow={`${justSaved ? '已保存 · ' : ''}${dateLabel(workout.startedAt)}`} title={workout.name} />
+    <Header eyebrow={`${justSaved ? '已保存 · ' : ''}${started}`} title={workout.name} />
     <Card style={styles.metrics}>
       <Metric value={durationLabel(workout.startedAt, workout.endedAt)} label="训练时长" accent />
       <Metric value={String(sets.length)} label="完成组数" />
@@ -125,8 +131,9 @@ export default function HistoryDetail() {
       const exercise = exercises.find(item => item.id === exerciseId);
       const exerciseSets = sets.filter(set => set.exerciseId === exerciseId);
       const volume = volumeOf(exerciseSets);
-      const seconds = exerciseSets.reduce((sum, set) => sum + (set.unit === 'seconds' ? set.reps : 0), 0);
-      const ordinals = setOrdinals(exerciseSets);
+      const seconds = exerciseSets.reduce((sum, set) => sum + (set.unit === 'seconds' && !isWarmup(set) ? set.reps : 0), 0);
+      // Hidden incomplete rows still have a position in the editor.
+      const ordinals = setOrdinals(allSets.filter(set => set.exerciseId === exerciseId));
       const e1rm = bestOneRepMax(exerciseSets);
       return <Card key={exerciseId}>
         <View style={styles.exerciseHeader}>
@@ -167,7 +174,7 @@ function ComparisonCard({ comparison: { current, previous, previousWorkout } }: 
   return <>
     <SectionTitle title="同计划对照" action="查看上次" onAction={() => router.push({ pathname: '/history/[id]', params: { id: previousWorkout.id } })} />
     <Card style={styles.comparison}>
-      <Text style={styles.comparisonSource}>{new Date(previousWorkout.startedAt).toLocaleDateString('zh-CN')} · {previousWorkout.name}</Text>
+      <Text style={styles.comparisonSource}>{calendarDate(previousWorkout.startedAt).toLocaleDateString('zh-CN')} · {previousWorkout.name}</Text>
       {rows.map(({ label, unit, before, after }) => {
         const delta = Math.round((after - before) * 100) / 100;
         return <View key={label} style={styles.comparisonRow}>

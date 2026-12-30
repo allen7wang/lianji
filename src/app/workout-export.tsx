@@ -1,5 +1,5 @@
 import { router } from 'expo-router';
-import { useMemo, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { Alert } from 'react-native';
 import { space } from '@/ui/theme';
 import { useHistory, useLibrary } from '@/lib/data';
@@ -20,8 +20,8 @@ export default function WorkoutExport() {
   const [kind, setKind] = useState<'working' | 'both'>('working');
   const [pending, setPending] = useState(false);
   const running = useRef(false);
-  const report = useMemo(() => workoutExport(workouts, sets, exercises, start, end, kind === 'both'),
-    [workouts, sets, exercises, start, end, kind]);
+  // Resuming in another time zone can change both the rows and their local start times.
+  const report = workoutExport(workouts, sets, exercises, start, end, kind === 'both');
 
   async function save() {
     if (running.current || !report.rows.length) return;

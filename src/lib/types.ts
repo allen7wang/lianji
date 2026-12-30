@@ -47,6 +47,8 @@ export type WorkoutSet = {
   setNumber: number;
   weight: number;
   reps: number;
+  /** Planned reps when the set was created, independent of later edits to reps or the plan. */
+  targetReps?: number | null;
   completed: number;
   unit?: TrainingUnit;
   restSeconds?: number;
@@ -97,6 +99,17 @@ export const id = () => `${Date.now()}-${Math.random().toString(36).slice(2, 9)}
 
 export const isWarmup = (set: Pick<WorkoutSet, 'kind'>) => set.kind === 'warmup';
 
+// Older backups can have a checked row with zero reps or seconds.
+export const isCompletedSet = (set: WorkoutSet) => !!set.completed && Number.isFinite(set.reps) && set.reps > 0;
+
+export function completedSetCounts(sets: WorkoutSet[]) {
+  const counts = new Map<string, number>();
+  for (const set of sets) {
+    if (isCompletedSet(set)) counts.set(set.workoutId, (counts.get(set.workoutId) ?? 0) + 1);
+  }
+  return counts;
+}
+
 export const rpeOptions = [5, 5.5, 6, 6.5, 7, 7.5, 8, 8.5, 9, 9.5, 10];
 export const isRpe = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 5 && value <= 10 && Number.isInteger(value * 2);
@@ -105,10 +118,31 @@ export const isRpe = (value: unknown): value is number =>
 export const volumeOf = (sets: WorkoutSet[]) =>
   sets.reduce((sum, set) => sum + (set.completed && set.unit !== 'seconds' && !isWarmup(set) ? set.weight * set.reps : 0), 0);
 
+export function isCalendarDay(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000-')) return false;
+  const date = new Date(`${value}T12:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+// Local noon is only for displaying the date. A day-only backup has no recorded time.
+export const calendarDate = (iso: string) => new Date(isCalendarDay(iso) ? iso + 'T12:00:00' : iso);
+
 export const dateLabel = (iso: string, now = new Date()) => {
-  const date = new Date(iso);
+  const date = calendarDate(iso);
   const label = `${date.getMonth() + 1}月${date.getDate()}日`;
   return date.getFullYear() === now.getFullYear() ? label : `${date.getFullYear()}年${label}`;
+};
+
+export const workoutTimeLabel = (iso: string) => {
+  if (isCalendarDay(iso)) return '';
+  const start = new Date(iso);
+  return [start.getHours(), start.getMinutes()].map(n => String(n).padStart(2, '0')).join(':');
+};
+
+export const workoutStartLabel = (iso: string) => {
+  const day = dateLabel(iso);
+  const time = workoutTimeLabel(iso);
+  return time ? `${day} ${time}` : day;
 };
 
 export const durationLabel = (start: string, end: string | null) => {

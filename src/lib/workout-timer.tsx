@@ -6,6 +6,8 @@ import { accountWrite } from './identity-account';
 import { useActiveWorkout, useLibrary } from './data';
 import { haptic } from './feedback';
 import { cancelTimerNotification, scheduleTimerNotification } from './notifications';
+import type { WorkoutSet } from './types';
+import { enqueueWrite } from './write-transaction';
 
 export type TimerKind = 'rest' | 'exercise';
 
@@ -14,6 +16,7 @@ export type WorkoutTimer = {
   label: string;
   workoutId: string;
   exerciseId: string;
+  restSetId?: string;
   startedAt: number;
   deadline: number;
   notificationId: string | null;
@@ -21,7 +24,9 @@ export type WorkoutTimer = {
 
 type TimerApi = {
   timer: WorkoutTimer | null;
-  start: (kind: TimerKind, seconds: number, workoutId: string, exerciseId: string, label: string) => void;
+  requestStart: (workoutId: string) => () => boolean;
+  onWorkoutFinished: (workoutId: string) => void;
+  start: (kind: TimerKind, seconds: number, workoutId: string, exerciseId: string, label: string, restSetId?: string) => void;
   extend: (seconds: number) => void;
   stop: () => void;
 };
@@ -39,51 +44,112 @@ const alertCopy = (timer: Pick<WorkoutTimer, 'kind' | 'label'>) => timer.kind ==
 export function WorkoutTimerProvider({ children }: { children: ReactNode }) {
   const db = useSQLiteContext();
   const { ready, deviceSettings } = useLibrary();
-  const { workout } = useActiveWorkout();
+  const { workout, sets, committedSets, pendingDiscard } = useActiveWorkout();
   const [timer, setTimer] = useState<WorkoutTimer | null>(null);
   const settings = useRef(deviceSettings);
   useEffect(() => { settings.current = deviceSettings; }, [deviceSettings]);
   const current = useRef<WorkoutTimer | null>(null);
-  const loaded = useRef(false);
+  const owner = useRef(workout?.id);
+  const request = useRef(0);
+  const initialized = useRef(false);
+  const writes = useRef(Promise.resolve());
+
+  useEffect(() => {
+    owner.current = workout?.id;
+    request.current++;
+    return () => { owner.current = undefined; };
+  }, [workout?.id]);
 
   const commit = useCallback((next: WorkoutTimer | null) => {
     const previous = current.current;
+    initialized.current = true;
     current.current = next;
     setTimer(next);
     if (previous?.notificationId && previous.notificationId !== next?.notificationId) void cancelTimerNotification(previous.notificationId);
-    void accountWrite(db, () => writeDeviceValue(db, STORAGE_KEY, next)).catch(() => {});
+    // A slow delete for a finished workout must precede the next timer's save.
+    const save = () => writeDeviceValue(db, STORAGE_KEY, next);
+    writes.current = writes.current.then(() => accountWrite(db, () => enqueueWrite(db, save))).catch(() => {});
   }, [db]);
 
   useEffect(() => {
     let cancelled = false;
     readDeviceValue<WorkoutTimer>(db, STORAGE_KEY).then(saved => {
       if (cancelled) return;
-      loaded.current = true;
+      // A start or stop during the read owns both the screen and the storage key.
+      if (initialized.current) {
+        if (saved?.notificationId && saved.notificationId !== current.current?.notificationId) void cancelTimerNotification(saved.notificationId);
+        return;
+      }
+      initialized.current = true;
       if (saved && typeof saved.deadline === 'number' && saved.deadline > Date.now() - STALE_AFTER_MS) {
         current.current = saved;
         setTimer(saved);
       } else if (saved) {
-        void accountWrite(db, () => writeDeviceValue(db, STORAGE_KEY, null)).catch(() => {});
+        if (saved.notificationId) void cancelTimerNotification(saved.notificationId);
+        commit(null);
       }
-    }).catch(() => { loaded.current = true; });
+    }).catch(() => {});
     return () => { cancelled = true; };
-  }, [db]);
+  }, [db, commit]);
 
-  // A timer belongs to one workout; finishing or discarding it clears the countdown.
+  // Wait for the checkbox write to commit. Older saved rests only identify the exercise.
+  const matchesTarget = (set: WorkoutSet) => {
+    if (!timer || set.exerciseId !== timer.exerciseId) return false;
+    if (timer.kind === 'exercise') return !set.completed;
+    return timer.restSetId === undefined || (set.id === timer.restSetId && set.completed === 1);
+  };
+  const hasTarget = !!timer && timer.workoutId === workout?.id && committedSets.some(matchesTarget);
+  const removalPending = hasTarget && !sets.some(matchesTarget);
   useEffect(() => {
-    if (ready && loaded.current && timer && timer.workoutId !== workout?.id) commit(null);
-  }, [ready, workout?.id, timer, commit]);
+    if (ready && timer && current.current === timer && !hasTarget) commit(null);
+  }, [ready, timer, hasTarget, commit]);
 
   // Buzz when the countdown ends while the app is open; the scheduled notification covers the background.
   useEffect(() => {
-    if (!timer) return;
+    if (!ready || !timer || !hasTarget) return;
     const remaining = timer.deadline - Date.now();
     if (remaining <= 0) return;
-    const handle = setTimeout(() => {
-      if (AppState.currentState === 'active') haptic.success(settings.current.haptics);
-    }, remaining);
-    return () => clearTimeout(handle);
-  }, [timer]);
+    // A suspended timeout can run after the app has already returned to the foreground.
+    let expiredWhileAway = false;
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active' && Date.now() >= timer.deadline) expiredWhileAway = true;
+    });
+    const buzz = () => {
+      if (expiredWhileAway) return;
+      if (current.current === timer && owner.current === timer.workoutId && AppState.currentState === 'active') {
+        haptic.success(settings.current.haptics);
+      }
+    };
+    const expire = () => {
+      // COMMIT can precede the close receipt. Keep the timer intact for rollback.
+      const discard = pendingDiscard.current;
+      if (discard?.workoutId === timer.workoutId) void discard.result.catch(buzz);
+      else buzz();
+    };
+    // A native COMMIT is visible on the main connection before close resolves.
+    // On web, queue the read so it cannot see its own uncommitted checkbox.
+    const checkCompletion = (due: boolean) => {
+      void enqueueWrite(db, async () => {
+        // A rest belongs to one completed set. An exercise timer needs any unfinished set.
+        const readCompletion = () => db.getFirstAsync<{ completed: number | null }>(
+          timer.restSetId !== undefined
+            ? 'SELECT completed FROM workout_sets WHERE workoutId = ? AND id = ?'
+            : 'SELECT MIN(completed) AS completed FROM workout_sets WHERE workoutId = ? AND exerciseId = ?',
+          timer.workoutId, timer.restSetId ?? timer.exerciseId).catch(() => undefined);
+        // A failed read cannot distinguish a committed undo from a rollback.
+        let row = await readCompletion();
+        if (due && row === undefined) row = await readCompletion();
+        if (row === undefined || current.current !== timer || owner.current !== timer.workoutId) return;
+        if (row?.completed !== (timer.kind === 'rest' ? 1 : 0)) commit(null);
+        else if (due) expire();
+      });
+    };
+    // Give the write a turn before cancelling the notification. If the first
+    // read precedes COMMIT, check again at expiry before buzzing.
+    const early = removalPending ? setTimeout(() => checkCompletion(false), 0) : undefined;
+    const handle = setTimeout(() => removalPending ? checkCompletion(true) : expire(), remaining);
+    return () => { clearTimeout(early); clearTimeout(handle); subscription.remove(); };
+  }, [ready, timer, hasTarget, removalPending, pendingDiscard, db, commit]);
 
   const schedule = useCallback((next: WorkoutTimer) => {
     if (!settings.current.restNotifications) return;
@@ -92,7 +158,7 @@ export function WorkoutTimerProvider({ children }: { children: ReactNode }) {
     scheduleTimerNotification(seconds, copy.title, copy.body).then(notificationId => {
       if (!notificationId) return;
       // The user may have stopped or replaced this timer while scheduling.
-      if (settings.current.restNotifications && current.current?.startedAt === next.startedAt && current.current.deadline === next.deadline) commit({ ...next, notificationId });
+      if (settings.current.restNotifications && current.current === next && owner.current === next.workoutId) commit({ ...next, notificationId });
       else void cancelTimerNotification(notificationId);
     }).catch(() => {});
   }, [commit]);
@@ -106,23 +172,42 @@ export function WorkoutTimerProvider({ children }: { children: ReactNode }) {
   }, [ready, deviceSettings.restNotifications, timer, commit]);
 
   const api = useMemo<TimerApi>(() => ({
-    timer,
-    start(kind, seconds, workoutId, exerciseId, label) {
+    timer: hasTarget ? timer : null,
+    // Reserve the user's order before waiting for set edits. Notification receipts
+    // update metadata only and must not invalidate a later request.
+    requestStart(workoutId) {
+      if (owner.current !== workoutId) return () => false;
+      const token = ++request.current;
+      return () => request.current === token && owner.current === workoutId;
+    },
+    onWorkoutFinished(workoutId) {
+      if (owner.current !== workoutId) return;
+      owner.current = undefined;
+      if (current.current || !initialized.current) commit(null);
+    },
+    start(kind, seconds, workoutId, exerciseId, label, restSetId) {
+      if (owner.current !== workoutId) return;
       if (!(seconds > 0)) { commit(null); return; }
       const now = Date.now();
       const next: WorkoutTimer = { kind, label, workoutId, exerciseId, startedAt: now, deadline: now + seconds * 1000, notificationId: null };
+      if (kind === 'rest') next.restSetId = restSetId;
       commit(next);
       schedule(next);
     },
     extend(seconds) {
       const active = current.current;
-      if (!active) return;
+      if (!active || active !== timer) return;
+      request.current++;
       const next = { ...active, deadline: Math.max(active.deadline, Date.now()) + seconds * 1000, notificationId: null };
       commit(next);
       schedule(next);
     },
-    stop() { commit(null); },
-  }), [timer, commit, schedule]);
+    stop() {
+      if (current.current !== timer) return;
+      request.current++;
+      commit(null);
+    },
+  }), [timer, hasTarget, commit, schedule]);
 
   return <TimerContext.Provider value={api}>{children}</TimerContext.Provider>;
 }

@@ -10,7 +10,12 @@ export const toDisplayWeight = (kg: number, unit: WeightUnit) => unit === 'lb' ?
 
 /** Estimated 1RM rounded per docs/data-contract.md §4: 0.5 kg, or 1 lb. */
 export function formatOneRepMaxValue(kg: number, unit: WeightUnit) {
-  return String(unit === 'lb' ? Math.round(kgToLb(kg)) : Math.round(kg * 2) / 2);
+  if (unit === 'kg') return String(Math.round(kg * 2) / 2);
+  const lb = kgToLb(kg);
+  // Epley and unit conversion can put a tie just below half a pound (135 × 5 → 157.49999999999997).
+  const midpoint = Math.floor(lb) + 0.5;
+  const atMidpoint = Math.abs(lb - midpoint) <= 2 * Number.EPSILON * lb;
+  return String(Math.round(atMidpoint ? midpoint : lb));
 }
 
 export const formatOneRepMax = (kg: number, unit: WeightUnit) => `${formatOneRepMaxValue(kg, unit)} ${unit}`;

@@ -14,7 +14,8 @@ export function RestTimerCard() {
   const { c } = useTheme();
   if (!timer) return null;
   const total = Math.max(1, timer.deadline - timer.startedAt);
-  const remainingMs = Math.max(0, timer.deadline - now);
+  // Until the first tick, useNow may still hold a sample from before this timer started.
+  const remainingMs = Math.max(0, timer.deadline - Math.max(now, timer.startedAt));
   const remaining = Math.ceil(remainingMs / 1000);
   const finished = remaining <= 0;
   const rest = timer.kind === 'rest';

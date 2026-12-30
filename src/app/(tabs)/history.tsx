@@ -1,13 +1,13 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, Text, View } from 'react-native';
 import { useLibrary, useHistory } from '@/lib/data';
-import { buildTrainingProgress, buildWeeklyTrainingActivity, localDayKey, mondayOf, plusDays, type TrainingSession } from '@/lib/training-progress';
+import { buildTrainingProgress, buildWeeklyTrainingActivity, localDayKey, mondayOf, plusDays, workoutDayKey, type TrainingSession } from '@/lib/training-progress';
 import { formatVolume } from '@/lib/units';
 import { filterHistorySessions, historyExerciseIndex } from '@/lib/history-search';
 import { toDisplayWeight } from '@/ui/set-display';
-import { dateLabel, durationLabel } from '@/lib/types';
+import { dateLabel, durationLabel, workoutStartLabel } from '@/lib/types';
 import { useTrainingDate } from '@/lib/use-training-date';
 import { Button, Card, Empty, Field, Header, Metric, Page, SectionTitle, Segmented } from '@/ui/components';
 import { makeStyles, useTheme, space } from '@/ui/theme';
@@ -58,11 +58,11 @@ export default function History() {
   const [view, setView] = useState<ProgressView>('calendar');
   const [exerciseId, setExerciseId] = useState<string>();
   const [period, setPeriod] = useState<Period>('month');
-  const [anchor, setAnchor] = useState<Date>();
+  const [anchor, setAnchor] = useState<string>();
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const today = useTrainingDate();
-  const focusDate = anchor ?? today;
+  const focusDate = anchor ? new Date(anchor + 'T12:00:00') : today;
   const currentView = requestedId ? 'exercise' : view;
   const selectedExerciseId = requestedId || exerciseId;
 
@@ -71,9 +71,25 @@ export default function History() {
     const progress = buildTrainingProgress(workouts, workoutSets);
     return { ...progress, weeks: buildWeeklyTrainingActivity(progress.sessions, today) };
   }, [workouts, workoutSets, today]);
+  // A restore can move the last record off a selected day, even into another week.
+  // Keep deliberate empty-day selections and days that still have editable records.
+  const previousWorkouts = useRef(workouts);
+  useEffect(() => {
+    const previous = previousWorkouts.current;
+    previousWorkouts.current = workouts;
+    if (!selectedDay || previous === workouts || sessions.some(s => s.day === selectedDay)) return;
+    const ids = new Set(previous.filter(w => workoutDayKey(w.startedAt) === selectedDay).map(w => w.id));
+    const moved = sessions.find(s => ids.has(s.workout.id));
+    if (moved) {
+      setAnchor(moved.day);
+      setSelectedDay(null);
+    }
+  }, [workouts, sessions, selectedDay]);
   const sessionsByDay = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const session of sessions) counts.set(session.day, (counts.get(session.day) ?? 0) + 1);
+    for (const session of sessions) {
+      if (session.completedSets > 0) counts.set(session.day, (counts.get(session.day) ?? 0) + 1);
+    }
     return counts;
   }, [sessions]);
   const exerciseOptions = useMemo(() => {
@@ -103,10 +119,12 @@ export default function History() {
   const exerciseIndex = useMemo(() => historyExerciseIndex(workoutSets, exercises), [workoutSets, exercises]);
   const hasQuery = !!query.trim();
   const matching = filterHistorySessions(shown, query, exerciseIndex);
-  const canGoBack = !!start && sessions.length > 0 && sessions[sessions.length - 1].day < startKey;
+  const canGoBack = !!start && sessions.some(session => session.day < startKey);
   const canGoForward = !!start && period !== 'all' && start < periodStart(today, period);
   const dayLabel = selectedDay ? dateLabel(focusDate.toISOString()) : null;
-  const capacityPoints = selectedDay ? [] : shown.slice(0, 6).reverse().map(({ workout, volume }) => ({ workout, value: toDisplayWeight(volume, weightUnit), label: formatVolume(volume, weightUnit) }));
+  // Keep empty imports in the editable list, outside the totals and trend.
+  const trained = shown.filter(session => session.completedSets > 0);
+  const capacityPoints = selectedDay ? [] : trained.slice(0, 6).reverse().map(({ workout, volume }) => ({ workout, value: toDisplayWeight(volume, weightUnit), label: formatVolume(volume, weightUnit) }));
 
   function changeView(next: ProgressView) {
     if (requestedId) {
@@ -131,16 +149,16 @@ export default function History() {
         setSelectedDay(null);
       }} />
       {start && period !== 'all' ? <TrainingCalendar label={periodLabel(start, period)} days={days} selectedDay={selectedDay} canGoBack={canGoBack} canGoForward={canGoForward} onMove={direction => {
-        setAnchor(adjacentPeriod(start, period, direction));
+        setAnchor(localDayKey(adjacentPeriod(start, period, direction)));
         setSelectedDay(null);
       }} onToday={() => {
         setAnchor(undefined);
         setSelectedDay(null);
       }} onSelect={day => {
-        setAnchor(day.date);
+        setAnchor(day.key);
         setSelectedDay(selectedDay === day.key ? null : day.key);
       }} /> : null}
-      <PeriodSummary sessions={shown} title={dayLabel ? `${dayLabel}汇总` : period === 'all' ? '全部训练汇总' : '时段汇总'} />
+      <PeriodSummary sessions={trained} title={dayLabel ? `${dayLabel}汇总` : period === 'all' ? '全部训练汇总' : '时段汇总'} />
       {capacityPoints.some(point => point.value > 0) ? <>
         <SectionTitle title="训练容量趋势" />
         <TrainingProgressChart description={`最近 ${capacityPoints.length} 次训练`} points={capacityPoints} unit={`${weightUnit} × 次`} onOpenWorkout={openWorkout} />
@@ -173,7 +191,7 @@ function PeriodSummary({ sessions, title }: { sessions: TrainingSession[]; title
     totalSets += session.completedSets;
     totalVolume += session.volume;
     totalTimedSeconds += session.timedSeconds;
-    if (session.completedSets > 0) trainingDays.add(session.day);
+    trainingDays.add(session.day);
   }
   return <Card style={styles.summary}>
     <Text style={styles.summaryTitle} accessibilityRole="header">{title}</Text>
@@ -193,7 +211,7 @@ function WorkoutRow({ session }: { session: TrainingSession }) {
       <View style={styles.icon}><Ionicons name="checkmark" size={20} color={c.accent} /></View>
       <View style={styles.rowInfo}>
         <Text style={styles.workoutName}>{workout.name}</Text>
-        <Text style={styles.workoutMeta}>{dateLabel(workout.startedAt)} · {durationLabel(workout.startedAt, workout.endedAt)} · {exerciseCount} 个动作 · {completedSets} 组</Text>
+        <Text style={styles.workoutMeta}>{workoutStartLabel(workout.startedAt)} · {durationLabel(workout.startedAt, workout.endedAt)} · {exerciseCount} 个动作 · {completedSets} 组</Text>
       </View>
       <Ionicons name="chevron-forward" size={18} color={c.textMuted} />
     </Card>

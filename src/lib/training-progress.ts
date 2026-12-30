@@ -1,4 +1,4 @@
-import { isWarmup, type Workout, type WorkoutSet } from './types';
+import { isCalendarDay, isCompletedSet, isWarmup, type Workout, type WorkoutSet } from './types';
 
 export type ProgressMetric = 'weight' | 'reps' | 'seconds' | 'volume' | 'e1rm';
 
@@ -37,13 +37,51 @@ const recordMetrics = ['weight', 'reps', 'seconds'] as const;
 /** Epley estimate; only 1–12 rep sets with load are meaningful. */
 export function estimateOneRepMax(weight: number, reps: number) {
   if (!Number.isFinite(weight) || weight <= 0 || !Number.isInteger(reps) || reps < 1 || reps > 12) return undefined;
-  return reps === 1 ? weight : weight * (1 + reps / 30);
+  // Divide last so exact rounding midpoints such as 41.25 × 12 → 57.75 stay exact.
+  return reps === 1 ? weight : weight * (30 + reps) / 30;
 }
 
 export function localDayKey(date: Date) {
   const month = String(date.getMonth() + 1).padStart(2, '0');
   const day = String(date.getDate()).padStart(2, '0');
   return `${String(date.getFullYear()).padStart(4, '0')}-${month}-${day}`;
+}
+
+type WorkoutTime = { day: string; ms: number; timestamp?: string };
+
+export function workoutTime(iso: string): WorkoutTime {
+  // Use the local day boundary for ordering. Parsing a bare date would use midnight UTC.
+  if (isCalendarDay(iso)) return { day: iso, ms: Date.parse(iso + 'T00:00:00') };
+  const date = new Date(iso);
+  return { day: localDayKey(date), ms: date.getTime(), timestamp: iso };
+}
+
+export function workoutDayKey(iso: string) {
+  return workoutTime(iso).day;
+}
+
+function compareKeys(a: string, b: string) {
+  return a === b ? 0 : a < b ? -1 : 1;
+}
+
+// Date truncates at milliseconds. Keep later digits through the last nonzero
+// so equivalent fractions such as .1234 and .123400 compare equal.
+function subMillisecondDigits(iso = '') {
+  return /\.\d{3}(\d*[1-9])/.exec(iso)?.[1] ?? '';
+}
+
+export function compareWorkoutTimes(a: WorkoutTime, b: WorkoutTime) {
+  if (!Number.isFinite(a.ms) || !Number.isFinite(b.ms)) return NaN;
+  // A rollback can cross midnight. Order local day boundaries and timestamps
+  // by instant, using the day only to distinguish coincident boundaries.
+  return a.ms - b.ms || compareKeys(a.day, b.day) ||
+    compareKeys(subMillisecondDigits(a.timestamp), subMillisecondDigits(b.timestamp));
+}
+
+type SessionStart = Pick<TrainingSession, 'workout' | 'day'>;
+
+export function compareSessionStarts(a: SessionStart, b: SessionStart) {
+  return compareWorkoutTimes(workoutTime(a.workout.startedAt), workoutTime(b.workout.startedAt));
 }
 
 export function mondayOf(date: Date) {
@@ -83,16 +121,16 @@ export function buildWeeklyTrainingActivity(sessions: Pick<TrainingSession, 'day
 
 export function buildTrainingProgress(workouts: Workout[], sets: WorkoutSet[]) {
   const finished = workouts.filter(workout => workout.endedAt)
-    .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
-  const completedByWorkout = new Map(finished.map(workout => [workout.id, [] as WorkoutSet[]]));
+    .map(workout => ({ workout, day: workoutDayKey(workout.startedAt) }))
+    .sort((a, b) => compareSessionStarts(b, a));
+  const completedByWorkout = new Map(finished.map(({ workout }) => [workout.id, [] as WorkoutSet[]]));
   for (const set of sets) {
-    if (set.completed) completedByWorkout.get(set.workoutId)?.push(set);
+    if (isCompletedSet(set)) completedByWorkout.get(set.workoutId)?.push(set);
   }
 
   const byExercise = new Map<string, ExerciseProgress>();
   const repRecords = new Map<string, Map<number, RepRecord>>();
-  const sessions: TrainingSession[] = finished.map(workout => {
-    const day = localDayKey(new Date(workout.startedAt));
+  const sessions: TrainingSession[] = finished.map(({ workout, day }) => {
     const completed = completedByWorkout.get(workout.id) ?? [];
     const points = new Map<string, ExerciseProgressPoint>();
     let volume = 0;
@@ -106,7 +144,6 @@ export function buildTrainingProgress(workouts: Workout[], sets: WorkoutSet[]) {
         point = { workout, day };
         points.set(set.exerciseId, point);
       }
-      if (set.reps <= 0) continue;
       if (set.unit === 'seconds') {
         timedSeconds += set.reps;
         point.seconds = Math.max(point.seconds ?? 0, set.reps);
@@ -172,12 +209,13 @@ export function buildTrainingProgress(workouts: Workout[], sets: WorkoutSet[]) {
 export function workoutMilestones(workout: Workout, byExercise: Map<string, ExerciseProgress>) {
   const milestones: { exerciseId: string; metric: typeof recordMetrics[number]; value: number; previous: number }[] = [];
   if (!workout.endedAt) return milestones;
-  const ended = Date.parse(workout.endedAt);
+  const ended = workoutTime(workout.endedAt);
 
   for (const { exerciseId, points } of byExercise.values()) {
     const current = points.find(point => point.workout.id === workout.id);
     if (!current) continue;
-    const earlier = points.filter(point => point.workout.endedAt && Date.parse(point.workout.endedAt) < ended);
+    const earlier = points.filter(({ workout }) =>
+      workout.endedAt && compareWorkoutTimes(workoutTime(workout.endedAt), ended) < 0);
     for (const metric of recordMetrics) {
       const value = current[metric] ?? 0;
       const previous = earlier.reduce((best, point) => Math.max(best, point[metric] ?? 0), 0);

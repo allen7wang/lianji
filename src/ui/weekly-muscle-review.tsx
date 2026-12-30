@@ -16,13 +16,16 @@ export function WeeklyMuscleReview({ sessions, sets, exercises, today, unit, onO
 }) {
   const s = useStyles();
   const { c } = useTheme();
-  const [anchor, setAnchor] = useState<Date>();
+  const [anchor, setAnchor] = useState<string>();
   const [expanded, setExpanded] = useState<string | null>(null);
-  const report = useMemo(() => buildMuscleReview(sessions, sets, exercises, anchor ?? today, today), [sessions, sets, exercises, anchor, today]);
+  const report = useMemo(() => {
+    const week = anchor ? new Date(anchor + 'T12:00:00') : today;
+    return buildMuscleReview(sessions, sets, exercises, week, today);
+  }, [sessions, sets, exercises, anchor, today]);
   const currentWeek = report.start === localDayKey(mondayOf(today));
   function moveWeek(next?: Date) {
     setExpanded(null);
-    setAnchor(next);
+    setAnchor(next && localDayKey(next));
   }
   return <>
     <Card style={s.card}>

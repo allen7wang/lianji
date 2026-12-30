@@ -1,5 +1,5 @@
 import type { TrainingSession } from './training-progress';
-import type { Exercise, WorkoutSet } from './types';
+import { isCompletedSet, type Exercise, type WorkoutSet } from './types';
 
 const normalize = (text: string) => text.normalize('NFKC').toLowerCase();
 
@@ -8,7 +8,7 @@ export function historyExerciseIndex(sets: WorkoutSet[], exercises: Exercise[]) 
   const names = new Map(exercises.map(exercise => [exercise.id, normalize(exercise.name)]));
   const index = new Map<string, Set<string>>();
   for (const set of sets) {
-    if (!set.completed) continue;
+    if (!isCompletedSet(set)) continue;
     const name = names.get(set.exerciseId);
     if (!name) continue;
     let workoutNames = index.get(set.workoutId);

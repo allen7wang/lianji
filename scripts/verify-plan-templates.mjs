@@ -502,7 +502,7 @@ for (const { id } of legacy.native.prepare('SELECT id FROM exercises').all()) {
   legacy.native.prepare('UPDATE exercises SET id = ? WHERE id = ?').run(`generated-${id}`, id);
   legacy.native.prepare('UPDATE plan_items SET exerciseId = ? WHERE exerciseId = ?').run(`generated-${id}`, id);
 }
-legacy.native.exec('ALTER TABLE workout_sets DROP COLUMN kind; ALTER TABLE workout_sets DROP COLUMN rpe;');
+legacy.native.exec('ALTER TABLE workout_sets DROP COLUMN kind; ALTER TABLE workout_sets DROP COLUMN rpe; ALTER TABLE workout_sets DROP COLUMN targetReps;');
 for (const table of ['plan_items', 'workout_sets']) {
   legacy.native.exec(`ALTER TABLE ${table} DROP COLUMN unit; ALTER TABLE ${table} DROP COLUMN restSeconds;`);
 }
@@ -536,7 +536,8 @@ assert.deepEqual(legacy.native.prepare('SELECT * FROM plans ORDER BY id').all(),
 const legacyItems = legacy.native.prepare('SELECT * FROM plan_items ORDER BY id').all();
 assert.deepEqual(legacyItems.map(({ unit, restSeconds, ...original }) => original), canonicalItems.map(({ unit, restSeconds, ...original }) => original));
 assert.ok(legacyItems.every(item => item.unit === 'reps' && item.restSeconds === 90));
-const { unit, restSeconds, kind, rpe, ...preservedSet } = legacy.native.prepare('SELECT * FROM workout_sets WHERE id = ?').get('saved-set');
+const { unit, restSeconds, kind, rpe, targetReps, ...preservedSet } = legacy.native.prepare('SELECT * FROM workout_sets WHERE id = ?').get('saved-set');
+assert.equal(targetReps, null);
 assert.deepEqual(preservedSet, { ...savedSet, exerciseId: 'barbell_bench' });
 assert.equal(unit, 'reps'); assert.equal(restSeconds, 90); assert.equal(kind, 'working'); assert.equal(rpe, null);
 assert.deepEqual(legacy.native.prepare('SELECT * FROM workouts ORDER BY id').all(), savedWorkouts);

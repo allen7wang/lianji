@@ -3,11 +3,13 @@ import { useMemo, useState } from 'react';
 import { useHistory, useLibrary } from '@/lib/data';
 import { compareExerciseWork, completedSetsByWorkout } from '@/lib/training-comparison';
 import { formatVolume, kgToLb } from '@/lib/units';
-import type { Workout, WeightUnit } from '@/lib/types';
+import { calendarDate, isCalendarDay, type Workout, type WeightUnit } from '@/lib/types';
 import { Button, Card, Empty, Field, Header, ListRow, Page, SectionTitle, Txt } from '@/ui/components';
 
 type Work = NonNullable<ReturnType<typeof compareExerciseWork>[number]['current']>;
-const stamp = (workout: Workout) => new Date(workout.startedAt).toLocaleString('zh-CN', { hour12: false });
+const stamp = ({ startedAt }: Workout) => isCalendarDay(startedAt)
+  ? calendarDate(startedAt).toLocaleDateString('zh-CN')
+  : new Date(startedAt).toLocaleString('zh-CN', { hour12: false });
 function summary(row: Work | undefined, unit: WeightUnit) {
   if (!row) return '无工作组';
   return [`${row.sets} 组`, row.reps && `${row.reps} 次`, row.seconds && `${row.seconds} 秒`,

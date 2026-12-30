@@ -108,7 +108,7 @@ async function mount(t, sets) {
   const back = t.mock.fn();
   const { default: EditHistory } = editor({
     ...imports, '@expo/vector-icons': { Ionicons: empty }, 'react-native-safe-area-context': { SafeAreaView: group },
-    'expo-router': { router: { canGoBack: () => true, back }, useLocalSearchParams: () => ({ id: 'old' }), useNavigation: empty },
+    'expo-router': { router: { canGoBack: () => true, back }, useLocalSearchParams: () => ({ id: 'old' }), useNavigation: empty, useIsFocused: () => true },
     'expo-router/react-navigation': { usePreventRemove: empty },
     '@/lib/data': data, '@/ui/theme': theme, '@/ui/components': components, '@/ui/rpe-picker': {},
     '@/ui/set-display': display({ ...imports, './components': components, './theme': theme, '@/lib/training-progress': library('training-progress') }),
@@ -175,6 +175,29 @@ test('a zero-rep working set after a warm-up points to the visible row and keeps
   assert.equal(page.controls.get(weight).value, '135.5');
   assert.equal(page.controls.get(reps).value, '8');
   assert.deepEqual(page.rows(), saved);
+});
+
+test('history rejects blank weight and preserves a light load displayed as zero pounds', async t => {
+  const page = await mount(t, [['light', 1, 'working', 0.1125, 5]]);
+  const pounds = '杠铃卧推第 1 组重量，lb';
+  assert.equal(page.controls.get(pounds).value, '0');
+  const before = page.changes();
+  await page.change(pounds, '');
+  await page.tap('保存修改');
+  assert.match(page.controls.get('alert').children, /重量超出允许范围/);
+  assert.equal(page.changes(), before);
+
+  await page.change(pounds, '0.0');
+  await page.tap('保存修改');
+  assert.equal(page.back.mock.callCount(), 1);
+  assert.equal(page.rows()[0].weight, 0.1125);
+  await page.open('kg');
+  const kg = '杠铃卧推第 1 组重量，kg';
+  assert.equal(page.controls.get(kg).value, '0.1');
+  await page.change(kg, '0.10');
+  await page.change('杠铃卧推第 1 组次数', '6');
+  await page.tap('保存修改');
+  assert.deepEqual(page.rows().map(s => [s.weight, s.reps]), [[0.1125, 6]]);
 });
 
 test('a second warm-up with a gap in stored numbers can be unchecked without changing valid sets', async t => {

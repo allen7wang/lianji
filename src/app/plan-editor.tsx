@@ -101,7 +101,7 @@ function PlanEditorContent({ routeId, fromWorkout = false, copiedPlan = false, i
       unit: item.unit,
       sets: Number(item.sets),
       reps: Number(item.reps),
-      weight: item.weight === formatWeightValue(item.originalWeight, weightUnit) ? item.originalWeight : (parseWeightInput(item.weight, weightUnit) ?? NaN),
+      weight: parseWeightInput(item.weight, weightUnit, item.originalWeight) ?? NaN,
       restSeconds: Number(item.restSeconds),
     }));
     if (targets.some(item =>

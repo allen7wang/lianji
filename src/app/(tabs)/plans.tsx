@@ -7,6 +7,7 @@ import { prioritizePlans } from '@/lib/plan-library';
 import { Badge, Button, Card, Empty, Header, IconButton, Page } from '@/ui/components';
 import { programCategories, programSports, templatePlanId, trainingPrograms, type TrainingProgram } from '@/lib/plan-templates';
 import { targetLabel } from '@/lib/types';
+import { useWorkoutTimer } from '@/lib/workout-timer';
 import { PlanTemplatePreview } from '@/ui/plan-template-preview';
 import { makeStyles, useTheme } from '@/ui/theme';
 
@@ -16,6 +17,7 @@ export default function Plans() {
   const { plans, planItems, exercises, schedule, favoritePlanIds } = useLibrary();
   const { workout: activeWorkout } = useActiveWorkout();
   const { setPlanFavorite, startWorkout, discardWorkout, deletePlan } = useActions();
+  const { onWorkoutFinished } = useWorkoutTimer();
   const [tab, setTab] = useState<'my' | 'templates'>('my');
   const [planFilter, setPlanFilter] = useState<'all' | 'favorites'>('all');
   const [favoriteSaving, setFavoriteSaving] = useState<Set<string>>(() => new Set());
@@ -50,14 +52,14 @@ export default function Plans() {
   async function begin(planId: string, name: string) {
     const conflict = activeWorkout?.planId !== planId ? activeWorkout : null;
     if (!conflict) {
-      await startWorkout(planId);
+      if (!activeWorkout) await startWorkout(planId);
       router.push('/workout');
       return;
     }
     Alert.alert('有进行中的训练', `「${conflict.name}」尚未结束。开始「${name}」需要先放弃它，其中已记录的组数不会保存。`, [
       { text: '取消', style: 'cancel' },
       { text: `继续「${conflict.name}」`, onPress: () => router.push('/workout') },
-      { text: '放弃并开始', style: 'destructive', onPress: () => { (async () => { await discardWorkout(conflict.id); await startWorkout(planId); router.push('/workout'); })().catch(console.error); } },
+      { text: '放弃并开始', style: 'destructive', onPress: () => { (async () => { await discardWorkout(conflict.id, onWorkoutFinished); await startWorkout(planId); router.push('/workout'); })().catch(console.error); } },
     ]);
   }
   function confirmDelete(planId: string, name: string) {
@@ -103,6 +105,7 @@ export default function Plans() {
       </Card>;
     }) : shownPlans.map((plan, index) => {
       const items = planItems.filter(item => item.planId === plan.id);
+      const resume = activeWorkout?.planId === plan.id ? activeWorkout : null;
       const favorite = favorites.has(plan.id);
       const savingFavorite = favoriteSaving.has(plan.id);
       return <Card key={plan.id} style={{ gap: 16 }}>
@@ -119,8 +122,9 @@ export default function Plans() {
           <Button label="编辑计划" icon="create-outline" variant="secondary" onPress={() => router.push({ pathname: '/plan-editor', params: { id: plan.id } })} style={styles.planAction} />
           <Button label="复制计划" icon="copy-outline" variant="secondary" onPress={() => router.push({ pathname: '/plan-editor', params: { copyPlanId: plan.id } })} style={styles.planAction} />
         </View>
+        {resume ? <Text style={styles.note}>将继续「{resume.name}」，计划修改下次开练时生效。</Text> : null}
         <View style={styles.actions}>
-          <Button label="开始训练" icon="play" onPress={() => begin(plan.id, plan.name)} style={styles.planAction} />
+          <Button label={resume ? '继续训练' : '开始训练'} icon="play" onPress={() => begin(plan.id, plan.name)} style={styles.planAction} />
           <IconButton icon="calendar-outline" label={`安排${plan.name}的日期`} onPress={() => router.push({ pathname: '/training-schedule', params: { planId: plan.id } })} />
           <IconButton icon="trash-outline" label={`删除${plan.name}`} color={c.textFaint} onPress={() => confirmDelete(plan.id, plan.name)} />
         </View>

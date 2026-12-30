@@ -10,9 +10,11 @@ import { Button, Card, Empty, Header, Page, ProgressTrack, Txt } from '@/ui/comp
 export default function ProgramProgress() {
   const { ready, schedule, plans } = useLibrary();
   const { workouts, sets } = useHistory();
-  const today = localDayKey(useTrainingDate());
-  const done = useMemo(() => completedScheduleWorkouts(workouts, sets), [workouts, sets]);
-  const groups = useMemo(() => programAdherence(schedule, new Set(done.keys()), today), [schedule, done, today]);
+  const today = useTrainingDate();
+  const { done, groups } = useMemo(() => {
+    const done = completedScheduleWorkouts(workouts, sets);
+    return { done, groups: programAdherence(schedule, new Set(done.keys()), localDayKey(today)) };
+  }, [workouts, sets, schedule, today]);
   return <Page>
     <Header title="计划执行" subtitle="按模板汇总日历安排。当天按计划保存至少一组，即计为完成一次。" onBack={() => router.canGoBack() ? router.back() : router.replace('/history')} />
     {!ready ? <Txt tone="muted">正在加载训练安排…</Txt> : !groups.length ? <Empty icon="calendar-outline" title="还没有模板排期" subtitle="把一套模板排入日历后，可以在这里追踪每次训练。" /> : null}

@@ -34,6 +34,20 @@ export function canonicalExerciseId(exercise: Pick<Exercise, 'name' | 'isCustom'
   return exercise.isCustom ? undefined : canonicalByName.get(exercise.name);
 }
 
+/** Resolve IDs identically when validating a backup and when rewriting its links. */
+export function backupExerciseIdResolver(exercises: Exercise[]) {
+  const customNames = new Map(exercises.filter(e => e.isCustom).map(e => [e.id, e.name]));
+  const builtins = new Map<string, string>();
+  for (const exercise of exercises) {
+    const canonical = canonicalExerciseId(exercise);
+    if (!canonical || builtins.has(exercise.name)) continue;
+    // A legacy custom namesake can own the shared ID. Keep the first built-in alias
+    // in that case, leaving different-name collisions for the validator to reject.
+    builtins.set(exercise.name, customNames.get(canonical) === exercise.name ? exercise.id : canonical);
+  }
+  return (exercise: Exercise) => exercise.isCustom ? exercise.id : builtins.get(exercise.name) ?? exercise.id;
+}
+
 /**
  * Rewrites built-in exercises in backup-shaped tables to their shared IDs and
  * merges duplicates. Custom exercises keep their IDs even when a name matches.
@@ -41,8 +55,9 @@ export function canonicalExerciseId(exercise: Pick<Exercise, 'name' | 'isCustom'
 export function normalizeExerciseRows<T extends { exercises: Exercise[]; plan_items: { exerciseId: string }[]; workout_sets: { exerciseId: string }[] }>(tables: T): T {
   const remap = new Map<string, string>();
   const kept = new Map<string, Exercise>();
+  const resolveId = backupExerciseIdResolver(tables.exercises);
   for (const exercise of tables.exercises) {
-    const canonical = canonicalExerciseId(exercise) ?? exercise.id;
+    const canonical = resolveId(exercise);
     if (canonical !== exercise.id) remap.set(exercise.id, canonical);
     if (!kept.has(canonical)) kept.set(canonical, { ...exercise, id: canonical });
   }

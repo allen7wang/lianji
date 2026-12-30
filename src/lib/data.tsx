@@ -1,7 +1,7 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useSQLiteContext, type SQLiteDatabase } from 'expo-sqlite';
-import { exportBackup, importBackup, latestSnapshot, mergeBackup, undoLastImport, type BackupFile, type MergeSummary, type RestoreMode, type SnapshotInfo } from './backup';
-import { insertScheduledTraining, moveScheduledTraining, readDeviceSettings, readFavoritePlanIds, readPreferences, readTrainingSchedule, readWeeklyGoal, removeScheduledTraining, writeDeviceSettings, writePlanFavorite, writePreferences, writeWeeklyGoal } from './database';
+import { exportBackup, importBackup, latestSnapshot, mergeBackup, undoLastImport, type BackupFile, type MergeSummary, type RestoreMode, type RestoreOptions, type SnapshotInfo } from './backup';
+import { fillExerciseLibrary, insertScheduledTraining, moveScheduledTraining, readDeviceSettings, readFavoritePlanIds, readPreferences, readTrainingSchedule, readWeeklyGoal, removeScheduledTraining, writeDeviceSettings, writePlanFavorite, writePreferences, writeWeeklyGoal } from './database';
 import { saveHealthBodyEntry, saveHealthWorkout } from './health';
 import type { CalendarPattern } from './program-calendar';
 import { applyPlanLoad, type LoadReview } from './plan-load-review';
@@ -11,8 +11,10 @@ import { copyMeal } from './meal-copy';
 import type { ScheduledTraining } from './training-schedule';
 import { withWriteTransaction } from './write-transaction';
 import { accountRead, accountWrite, isAccountEdition } from './identity-account';
-import { addWorkoutExercise, appendWorkoutSet, applyWorkoutWeight, deleteWorkoutSet, editFinishedWorkout, finishActiveWorkout, moveWorkoutExercise, removeWorkout, repeatWorkoutFromHistory, replaceWorkoutExercise, reusePreviousWorkoutSet, setWorkoutSetKind, startSingleSession, startWorkoutFromPlan, updateWorkoutSet, type FinishedWorkoutEdit, type SetPatch } from './workout-storage';
+import { addWorkoutExercise, appendWorkoutSet, applyWorkoutWeight, deleteWorkoutSet, editFinishedWorkout, finishActiveWorkout, moveWorkoutExercise, readActiveWorkout, removeWorkout, repeatWorkoutFromHistory, replaceWorkoutExercise, reusePreviousWorkoutSet, setWorkoutSetKind, startSingleSession, startWorkoutFromPlan, updateWorkoutSet, type FinishedWorkoutEdit, type SetPatch, type WorkoutNoteSource } from './workout-storage';
 import { defaultDeviceSettings, defaultPreferences, id, volumeOf, type BodyEntry, type DeviceSettings, type Exercise, type FoodEntry, type Plan, type PlanDraftItem, type PlanItem, type Preferences, type SetKind, type Workout, type WorkoutSet } from './types';
+
+export { UnconfirmedWorkoutFinishError } from './workout-storage';
 
 export type LibraryState = {
   ready: boolean;
@@ -28,10 +30,12 @@ export type LibraryState = {
 };
 
 /** Finished workouts (newest first) and their sets. Changes only when history changes. */
-export type HistoryState = { workouts: Workout[]; sets: WorkoutSet[] };
+export type HistoryState = { workouts: Workout[]; sets: WorkoutSet[]; missingWorkoutId?: string };
 
 /** The unfinished workout, if any. `pending` names the structural change in progress. */
-export type ActiveState = { workout: Workout | null; sets: WorkoutSet[]; pending: string | null };
+export type ActiveState = { workout: Workout | null; sets: WorkoutSet[]; pending: string | null; noteSaveFailed?: boolean };
+type PendingDiscard = { workoutId: string; result: Promise<void> };
+type NoteEdit = { workoutId: string; note: string };
 
 export type WellnessState = { bodyEntries: BodyEntry[]; foodEntries: FoodEntry[] };
 
@@ -53,18 +57,18 @@ export type Actions = {
   startWorkout: (planId?: string) => Promise<string>;
   startSingleSession: (programId: string, dayId: string) => Promise<void>;
   repeatWorkout: (workoutId: string) => Promise<string | null>;
-  discardWorkout: (workoutId: string) => Promise<void>;
+  discardWorkout: (workoutId: string, onCommitted?: (workoutId: string) => void) => Promise<void>;
   addWorkoutExercise: (workoutId: string, exerciseId: string) => Promise<void>;
   replaceWorkoutExercise: (workoutId: string, exerciseId: string, replacementId: string, expectedSetIds?: string[]) => Promise<void>;
   moveWorkoutExercise: (workoutId: string, exerciseId: string, direction: -1 | 1, expectedExerciseIds: string[]) => Promise<void>;
   addSet: (workoutId: string, exerciseId: string, kind?: SetKind) => Promise<void>;
-  updateSet: (setId: string, patch: SetPatch) => Promise<void>;
-  setSetKind: (setId: string, kind: SetKind) => Promise<void>;
-  deleteSet: (setId: string) => Promise<void>;
-  reusePreviousSet: (setId: string, sourceSetId: string) => Promise<{ weight: number; reps: number }>;
+  updateSet: (setId: string, patch: SetPatch, workoutId: string) => Promise<void>;
+  setSetKind: (setId: string, kind: SetKind, workoutId: string) => Promise<void>;
+  deleteSet: (setId: string, workoutId: string) => Promise<void>;
+  reusePreviousSet: (setId: string, sourceSetId: string, workoutId: string) => Promise<{ weight: number; reps: number }>;
   applyWeight: (workoutId: string, exerciseId: string, weight: number) => Promise<number>;
-  updateWorkoutNote: (workoutId: string, note: string) => Promise<void>;
-  finishWorkout: (workoutId: string, note: string) => Promise<void>;
+  updateWorkoutNote: (workoutId: string, note: string) => Promise<boolean>;
+  finishWorkout: (workoutId: string, note: WorkoutNoteSource, preview: readonly WorkoutSet[], onCommitted?: (workoutId: string) => void) => Promise<{ savedNote: string | undefined; refreshFailed: boolean }>;
 
   editFinishedWorkout: (workoutId: string, edit: FinishedWorkoutEdit) => Promise<void>;
   deleteWorkout: (workoutId: string) => Promise<void>;
@@ -88,7 +92,11 @@ const initialLibrary: LibraryState = {
 
 const LibraryContext = createContext<LibraryState | null>(null);
 const HistoryContext = createContext<HistoryState | null>(null);
-const ActiveContext = createContext<ActiveState | null>(null);
+const ActiveContext = createContext<(ActiveState & {
+  committedSets: WorkoutSet[];
+  pendingDiscard: RefObject<PendingDiscard | null>;
+  noteInputRef: RefObject<NoteEdit | null>;
+}) | null>(null);
 const WellnessContext = createContext<WellnessState | null>(null);
 const ActionsContext = createContext<Actions | null>(null);
 
@@ -117,7 +125,7 @@ async function readHistory(db: SQLiteDatabase): Promise<HistoryState> {
 }
 
 async function readActive(db: SQLiteDatabase): Promise<Omit<ActiveState, 'pending'>> {
-  const workout = await db.getFirstAsync<Workout>('SELECT * FROM workouts WHERE endedAt IS NULL ORDER BY startedAt DESC LIMIT 1');
+  const workout = await readActiveWorkout(db);
   const sets = workout ? await db.getAllAsync<WorkoutSet>('SELECT * FROM workout_sets WHERE workoutId = ? ORDER BY sortOrder, setNumber, id', workout.id) : [];
   return { workout, sets };
 }
@@ -130,16 +138,31 @@ async function readWellness(db: SQLiteDatabase): Promise<WellnessState> {
   return { bodyEntries, foodEntries };
 }
 
+async function loadAll(db: SQLiteDatabase) {
+  // Complete the app library before the first read, inside the restore transaction on import or undo.
+  await fillExerciseLibrary(db, 'all');
+  return Promise.all([readLibrary(db), readHistory(db), readActive(db), readWellness(db)]);
+}
+
 export function DataProvider({ children }: { children: ReactNode }) {
   const db = useSQLiteContext();
   const [library, setLibrary] = useState<LibraryState>(initialLibrary);
   const [history, setHistory] = useState<HistoryState>({ workouts: [], sets: [] });
   const [active, setActive] = useState<Omit<ActiveState, 'pending'>>({ workout: null, sets: [] });
+  const [pendingSetWrites, setPendingSetWrites] = useState<Array<(set: WorkoutSet) => WorkoutSet>>([]);
+  const [pendingNotes, setPendingNotes] = useState<NoteEdit[]>([]);
   const [pending, setPending] = useState<string | null>(null);
+  const pendingDiscard = useRef<PendingDiscard | null>(null);
+  const noteInputRef = useRef<NoteEdit | null>(null);
   const [wellness, setWellness] = useState<WellnessState>({ bodyEntries: [], foodEntries: [] });
   // Library reads are versioned so a slow older read never overwrites a newer one.
   const libraryRequest = useRef(0);
+  const historyRevision = useRef(0);
+  const activeRevision = useRef(0);
   const healthEnabled = useRef(false);
+  useEffect(() => {
+    if (noteInputRef.current?.workoutId !== active.workout?.id) noteInputRef.current = null;
+  }, [active.workout?.id]);
   useEffect(() => { healthEnabled.current = library.deviceSettings.healthSync; }, [library.deviceSettings.healthSync]);
 
   const actions = useMemo<Actions>(() => {
@@ -148,43 +171,66 @@ export function DataProvider({ children }: { children: ReactNode }) {
       const next = await readLibrary(db);
       if (request === libraryRequest.current) setLibrary(current => ({ ...current, ...next }));
     };
-    const reloadHistory = async () => setHistory(await readHistory(db));
-    const pendingSetWrites = new Set<{ setId: string; patch: Partial<WorkoutSet> }>();
-    const reloadActive = async () => {
-      const next = await readActive(db);
-      for (const { setId, patch } of pendingSetWrites) {
-        next.sets = next.sets.map(set => set.id === setId ? { ...set, ...patch } : set);
-      }
-      setActive(next);
+    const publishHistory = (next: HistoryState) => {
+      historyRevision.current++;
+      setHistory(next);
     };
+    const reloadHistory = async () => publishHistory(await readHistory(db));
+    const publishActive = (next: Omit<ActiveState, 'pending'>, { keepUnsavedNote = false } = {}) => {
+      activeRevision.current++;
+      const inputWorkoutId = noteInputRef.current?.workoutId;
+      setActive(current => {
+        if (!keepUnsavedNote || !current.workout) return next;
+        // A rejected checkbox write can reload before the note blurs. Keep its
+        // editor for the write result even if an older draft is now first.
+        if (next.workout?.id !== current.workout.id) {
+          return current.noteSaveFailed || inputWorkoutId === current.workout.id ? current : next;
+        }
+        if (!current.noteSaveFailed) return next;
+        return { ...next, workout: { ...next.workout, note: current.workout.note }, noteSaveFailed: true };
+      });
+    };
+    const reloadActive = async () => publishActive(await readActive(db), { keepUnsavedNote: true });
     const reloadWellness = async () => setWellness(await readWellness(db));
-    const reloadAll = () => Promise.all([reloadLibrary(), reloadHistory(), reloadActive(), reloadWellness()]).then(() => {});
+    // A failed read must roll back the restore. Publish the captured state only after COMMIT.
+    const restore = async <T,>(apply: (options: RestoreOptions) => Promise<T>) => {
+      let restored!: Awaited<ReturnType<typeof loadAll>>;
+      const result = await apply({ beforeCommit: async tx => { restored = await loadAll(tx); } });
+      const [nextLibrary, nextHistory, nextActive, nextWellness] = restored;
+      libraryRequest.current++;
+      setLibrary({ ...nextLibrary, ready: true });
+      publishHistory(nextHistory);
+      publishActive(nextActive);
+      setWellness(nextWellness);
+      return result;
+    };
 
-    // Keep active and history writes and their reloads in request order.
-    const writes: { tail: Promise<unknown> } = { tail: Promise.resolve() };
+    // Keep training writes and backup exports in request order without retaining the backup.
+    const writes: { tail: Promise<void> } = { tail: Promise.resolve() };
     const serial = <T,>(label: string | null, task: () => Promise<T>): Promise<T> => {
-      const run = writes.tail.catch(() => {}).then(async () => {
+      const run = writes.tail.then(async () => {
         if (label) setPending(label);
         try { return await task(); } finally { if (label) setPending(null); }
       });
-      writes.tail = run;
+      writes.tail = run.then(() => {}, () => {});
       return run;
     };
     const activeWrite = <T,>(label: string | null, task: () => Promise<T>) => serial(label, async () => {
       try { return await task(); } finally { await reloadActive(); }
     });
-    const patchActiveSet = (setId: string, patch: Partial<WorkoutSet>, persist: () => Promise<void>) => {
-      const change = { setId, patch };
-      pendingSetWrites.add(change);
-      setActive(current => ({ ...current, sets: current.sets.map(set => set.id === setId ? { ...set, ...patch } : set) }));
+    const patchActiveSet = (workoutId: string, setId: string, patch: Partial<WorkoutSet>, persist: () => Promise<void>) => {
+      // A replacement backup may reuse the set ID under a different workout.
+      const change = (set: WorkoutSet) => set.workoutId === workoutId && set.id === setId ? { ...set, ...patch } : set;
+      setPendingSetWrites(current => [...current, change]);
       return serial(null, async () => {
         try {
           await persist();
-          pendingSetWrites.delete(change);
+          setActive(current => ({ ...current, sets: current.sets.map(change) }));
         } catch (error) {
-          pendingSetWrites.delete(change);
           await reloadActive();
           throw error;
+        } finally {
+          setPendingSetWrites(current => current.filter(item => item !== change));
         }
       });
     };
@@ -246,26 +292,92 @@ export function DataProvider({ children }: { children: ReactNode }) {
       startWorkout: planId => activeWrite('正在开始训练…', () => startWorkoutFromPlan(db, planId)),
       startSingleSession: (programId, dayId) => activeWrite('正在开始试练…', () => startSingleSession(db, programId, dayId)),
       repeatWorkout: workoutId => activeWrite('正在准备训练…', () => repeatWorkoutFromHistory(db, workoutId)),
-      discardWorkout: workoutId => activeWrite('正在放弃训练…', () => removeWorkout(db, workoutId, 'active')),
+      discardWorkout: (workoutId, onCommitted) => serial('正在放弃训练…', async () => {
+        // Capture any other restored draft in the delete transaction. A failed refresh
+        // after COMMIT must not leave the discarded workout and its reminder active.
+        let remaining!: Omit<ActiveState, 'pending'>;
+        const result = removeWorkout(db, workoutId, 'active', async tx => {
+          remaining = await readActive(tx);
+          pendingDiscard.current = { workoutId, result };
+        }, onCommitted);
+        try {
+          await result;
+        } catch (error) {
+          await reloadActive();
+          throw error;
+        } finally {
+          pendingDiscard.current = null;
+        }
+        publishActive(remaining);
+      }),
       addWorkoutExercise: (workoutId, exerciseId) => activeWrite('正在添加动作…', () => addWorkoutExercise(db, workoutId, exerciseId)),
       replaceWorkoutExercise: (workoutId, exerciseId, replacementId, expectedSetIds) =>
         activeWrite('正在更换动作…', () => replaceWorkoutExercise(db, workoutId, exerciseId, replacementId, expectedSetIds)),
       moveWorkoutExercise: (workoutId, exerciseId, direction, expectedExerciseIds) =>
         activeWrite('正在调整顺序…', () => moveWorkoutExercise(db, workoutId, exerciseId, direction, expectedExerciseIds)),
       addSet: (workoutId, exerciseId, kind) => activeWrite(null, () => appendWorkoutSet(db, workoutId, exerciseId, kind)),
-      updateSet: (setId, patch) => patchActiveSet(setId, patch, () => updateWorkoutSet(db, setId, patch)),
-      setSetKind: (setId, kind) => patchActiveSet(setId, { kind }, () => setWorkoutSetKind(db, setId, kind)),
-      deleteSet: setId => activeWrite(null, () => deleteWorkoutSet(db, setId)),
-      reusePreviousSet: (setId, sourceSetId) => activeWrite('正在沿用上次…', () => reusePreviousWorkoutSet(db, setId, sourceSetId)),
-      applyWeight: (workoutId, exerciseId, weight) => activeWrite('正在应用建议…', () => applyWorkoutWeight(db, workoutId, exerciseId, weight)),
-      updateWorkoutNote: (workoutId, note) => serial(null, async () => {
-        await db.runAsync('UPDATE workouts SET note = ? WHERE id = ? AND endedAt IS NULL', note, workoutId);
+      updateSet: (setId, patch, workoutId) => patchActiveSet(workoutId, setId, patch, () => updateWorkoutSet(db, setId, patch, workoutId)),
+      setSetKind: (setId, kind, workoutId) => patchActiveSet(workoutId, setId, { kind }, () => setWorkoutSetKind(db, setId, kind, workoutId)),
+      deleteSet: (setId, workoutId) => serial(null, async () => {
+        try {
+          await deleteWorkoutSet(db, setId, workoutId);
+        } catch (error) {
+          await reloadActive();
+          throw error;
+        }
+        // Publish the committed deletion without relying on a second read to retire the timer.
+        setActive(current => current.workout?.id === workoutId
+          ? { ...current, sets: current.sets.filter(set => set.id !== setId) }
+          : current);
       }),
-      finishWorkout(workoutId, note) {
+      reusePreviousSet: (setId, sourceSetId, workoutId) => activeWrite('正在沿用上次…', () => reusePreviousWorkoutSet(db, setId, sourceSetId, workoutId)),
+      applyWeight: (workoutId, exerciseId, weight) => activeWrite('正在应用建议…', () => applyWorkoutWeight(db, workoutId, exerciseId, weight)),
+      updateWorkoutNote(workoutId, note) {
+        // Order edits by input, even when an older screen blurs after resume.
+        const input = noteInputRef.current;
+        if (input?.workoutId === workoutId && input.note !== note) return Promise.resolve(false);
+        // A late blur from another workout must not displace a note awaiting its receipt.
+        const edit = { workoutId, note };
+        setPendingNotes(current => [edit, ...current.filter(item => item.workoutId !== workoutId)]);
+        return serial(null, async () => {
+          let noteSaveFailed = true;
+          try {
+            const result = await db.runAsync('UPDATE workouts SET note = ? WHERE id = ? AND endedAt IS NULL', note, workoutId);
+            noteSaveFailed = result.changes === 0;
+            return !noteSaveFailed;
+          } finally {
+            // Keep the input for resume and finish even if the write throws or the draft already ended.
+            setActive(current => current.workout?.id === workoutId
+              ? { ...current, workout: { ...current.workout, note }, noteSaveFailed }
+              : current);
+            setPendingNotes(current => current.filter(item => item !== edit));
+          }
+        });
+      },
+      finishWorkout(workoutId, note, preview, onCommitted) {
         return serial('正在保存训练…', async () => {
-          await finishActiveWorkout(db, workoutId, note);
-          await Promise.all([reloadActive(), reloadHistory()]);
-          if (healthEnabled.current) {
+          // Keep the committed text for comparison even if both history reads fail.
+          let committedNote: string | undefined;
+          const newlyFinished = await finishActiveWorkout(db, workoutId, note, preview, text => { committedNote = text; });
+          // Retire the reminder even if the subsequent screen refresh stalls or fails.
+          onCommitted?.(workoutId);
+          // Retry only failed reads. A committed session must never remain editable as a draft.
+          const [active, history] = await Promise.allSettled([
+            readActive(db).catch(() => readActive(db)).then(next => publishActive(next)),
+            readHistory(db).catch(() => readHistory(db)),
+          ]);
+          if (active.status === 'rejected') {
+            setActive(current => current.workout?.id === workoutId ? { workout: null, sets: [] } : current);
+          }
+          const saved = history.status === 'fulfilled' ? history.value.workouts.find(workout => workout.id === workoutId) : undefined;
+          if (history.status === 'fulfilled' && saved) publishHistory(history.value);
+          else {
+            // Keep earlier records visible, but they can no longer identify the last session.
+            historyRevision.current++;
+            setHistory(current => ({ ...current, missingWorkoutId: workoutId }));
+          }
+          const refreshFailed = active.status === 'rejected' || history.status === 'rejected';
+          if (!refreshFailed && newlyFinished && healthEnabled.current) {
             void Promise.all([
               db.getFirstAsync<Workout>('SELECT * FROM workouts WHERE id = ?', workoutId),
               db.getAllAsync<WorkoutSet>('SELECT * FROM workout_sets WHERE workoutId = ?', workoutId),
@@ -275,16 +387,26 @@ export function DataProvider({ children }: { children: ReactNode }) {
               }
             }).catch(error => console.warn('Health workout sync failed', error));
           }
+          return { savedNote: saved?.note ?? committedNote, refreshFailed: refreshFailed || !saved };
         });
       },
 
       editFinishedWorkout: (workoutId, edit) => serial(null, async () => {
-        await editFinishedWorkout(db, workoutId, edit);
-        await reloadHistory();
+        // Publish the committed values in display order without a fallible second read.
+        const saved = await editFinishedWorkout(db, workoutId, edit);
+        setHistory(current => ({
+          ...current,
+          workouts: current.workouts.map(w => w.id === workoutId ? { ...w, name: saved.name, note: saved.note } : w),
+          sets: current.sets.flatMap(set => set.workoutId === workoutId ? saved.sets.get(set.id) ?? [] : set),
+        }));
       }),
       deleteWorkout: workoutId => serial(null, async () => {
         await removeWorkout(db, workoutId, 'finished');
-        await reloadHistory();
+        setHistory(current => ({
+          ...current,
+          workouts: current.workouts.filter(workout => workout.id !== workoutId),
+          sets: current.sets.filter(set => set.workoutId !== workoutId),
+        }));
       }),
 
       async addBodyEntry(weight, bodyFat) {
@@ -305,33 +427,54 @@ export function DataProvider({ children }: { children: ReactNode }) {
       async copyMeal(source, factor, meal, batchId) { await copyMeal(db, source, factor, meal, batchId); await reloadWellness(); },
       async deleteFoodEntry(entryId) { await db.runAsync('DELETE FROM food_entries WHERE id = ?', entryId); await reloadWellness(); },
 
-      exportBackupData: () => exportBackup(db),
-      restoreBackup: (backup, mode) => serial('正在导入备份…', async () => {
-        const summary = mode === 'merge' ? await mergeBackup(db, backup) : (await importBackup(db, backup), null);
-        await reloadAll();
-        return summary;
-      }),
-      undoLastImport: () => serial('正在恢复快照…', async () => {
-        await undoLastImport(db);
-        await reloadAll();
-      }),
+      exportBackupData: () => serial(null, () => exportBackup(db)),
+      restoreBackup: (backup, mode) => serial('正在导入备份…', () => restore(async options => {
+        if (mode === 'merge') return mergeBackup(db, backup, options);
+        await importBackup(db, backup, options);
+        return null;
+      })),
+      undoLastImport: () => serial('正在恢复快照…', () => restore(options => undoLastImport(db, options))),
     };
 
   }, [db]);
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([readLibrary(db), readHistory(db), readActive(db), readWellness(db)]).then(([nextLibrary, nextHistory, nextActive, nextWellness]) => {
+    const initialHistoryRevision = historyRevision.current;
+    const initialActiveRevision = activeRevision.current;
+    loadAll(db).then(([nextLibrary, nextHistory, nextActive, nextWellness]) => {
       if (cancelled) return;
       setLibrary({ ...nextLibrary, ready: true });
-      setHistory(nextHistory);
-      setActive(nextActive);
+      // Starting a workout refreshes only the draft. Finishing it also refreshes history.
+      if (initialHistoryRevision === historyRevision.current) setHistory(nextHistory);
+      if (initialActiveRevision === activeRevision.current) setActive(nextActive);
       setWellness(nextWellness);
     }).catch(console.error);
     return () => { cancelled = true; };
   }, [db]);
 
-  const activeValue = useMemo(() => ({ ...active, pending }), [active, pending]);
+  // Retry an incomplete history when the next workout opens, without blocking the draft.
+  useEffect(() => {
+    if (!active.workout?.id || !history.missingWorkoutId) return;
+    let cancelled = false;
+    readHistory(db).then(next => {
+      if (!cancelled && next.workouts.some(workout => workout.id === history.missingWorkoutId)) {
+        setHistory(current => current === history ? next : current);
+      }
+    }).catch(() => { /* Keep the history marked incomplete until a successful refresh. */ });
+    return () => { cancelled = true; };
+  }, [db, active.workout?.id, history]);
+
+  const activeValue = useMemo(() => {
+    const { workout } = active;
+    // Keeping an unsaved note when the draft is gone must not retain a rejected set edit.
+    let sets = active.sets;
+    for (const change of pendingSetWrites) sets = sets.map(change);
+    const pendingNote = pendingNotes.find(item => item.workoutId === workout?.id);
+    return { ...active, sets, committedSets: active.sets, pending, pendingDiscard, noteInputRef, workout: workout && pendingNote
+      ? { ...workout, note: pendingNote.note }
+      : workout };
+  }, [active, pending, pendingNotes, pendingSetWrites]);
 
   return <ActionsContext.Provider value={actions}>
     <LibraryContext.Provider value={library}>

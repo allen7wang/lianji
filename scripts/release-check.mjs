@@ -10,15 +10,22 @@ const json = file => JSON.parse(readFileSync(file, 'utf8'));
 const check = (condition, message) => { if (!condition) throw new Error(message); };
 const cleanFingerprint = value => (value || '').replace(/:/g, '').toLowerCase();
 const validVersionCode = code => Number.isSafeInteger(code) && code > 0;
+/** @param {unknown} value */
+const hasText = value => typeof value === 'string' && value.trim().length > 0;
+/** @param {{id?: unknown, version?: unknown, code?: unknown} | null | undefined} apk */
+const validApkMetadata = apk => apk != null && hasText(apk.id) && hasText(apk.version) && validVersionCode(apk.code);
 
 export function checkConfig(mode, env, app, pkg, lock) {
   check(['preview', 'upgrade', 'android-store', 'ios-store'].includes(mode), '请选择 preview、upgrade、android-store 或 ios-store。');
-  check(app.version === pkg.version && lock.version === pkg.version && lock.packages[''].version === pkg.version,
-    '应用、依赖清单和锁文件的版本不一致。');
-  check(app.ios.bundleIdentifier === appId && app.android.package === appId, '应用标识与已有版本不符。');
-  check(Number.isSafeInteger(app.android.versionCode) && app.android.versionCode > 28 &&
-    /^\d+$/.test(app.ios.buildNumber) && Number(app.ios.buildNumber) > 28, '构建号未高于 3.8。');
-  check(pkg.dependencies['react-native-purchases'] === lock.packages['node_modules/react-native-purchases'].version,
+  const versions = [app?.version, pkg?.version, lock?.version, lock?.packages?.['']?.version];
+  check(versions.every(hasText), '应用、依赖清单或锁文件缺少有效版本号。');
+  check(versions.every(version => version === app.version), '应用、依赖清单和锁文件的版本不一致。');
+  check(app.ios?.bundleIdentifier === appId && app.android?.package === appId, '应用标识与已有版本不符。');
+  check(Number.isSafeInteger(app.android.versionCode) && /^\d+$/.test(app.ios.buildNumber),
+    '缺少有效的 Android 或 iOS 构建号。');
+  check(app.android.versionCode > 28 && Number(app.ios.buildNumber) > 28, '构建号未高于 3.8。');
+  const purchases = pkg.dependencies?.['react-native-purchases'];
+  check(hasText(purchases) && purchases === lock.packages['node_modules/react-native-purchases']?.version,
     '商店 SDK 没有锁定到精确版本。');
   const enabled = env.EXPO_PUBLIC_TRAIL_STORE_ENABLED;
   if (!mode.endsWith('-store')) {
@@ -43,19 +50,27 @@ function apk(file) {
   const certs = [...signature.matchAll(/^Signer #\d+ certificate SHA-256 digest: ([a-f0-9]{64})$/gmi)];
   check(certs.length === 1, '仅支持一张签名证书的 APK。');
   const manifest = command('aapt', ['dump','badging',path]);
+  return { ...parseAndroidManifest(manifest), cert:cleanFingerprint(certs[0][1]),
+    debug:/certificate DN:.*CN=Android Debug/i.test(signature) };
+}
+
+/** @param {string} manifest */
+export function parseAndroidManifest(manifest) {
   const match = /^package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'/m.exec(manifest);
   check(match && !manifest.includes('application-debuggable'), 'Android 清单无效或应用允许调试。');
-  return { id:match[1], code:Number(match[2]), version:match[3], cert:cleanFingerprint(certs[0][1]),
-    debug:/certificate DN:.*CN=Android Debug/i.test(signature), billing:manifest.includes("name='com.android.vending.BILLING'") };
+  return { id:match[1], code:Number(match[2]), version:match[3],
+    billing:/^uses-permission:[ \t]+name='com\.android\.vending\.BILLING'(?=\s|$)/m.test(manifest) };
 }
 
 export function checkAndroid(app, candidate, previous, expected) {
-  check(candidate?.id === appId && candidate.code === app.android.versionCode && candidate.version === app.version,
+  check(validApkMetadata(candidate), '新 APK 缺少有效的包名、版本名或构建号。');
+  check(candidate.id === appId && candidate.code === app?.android?.versionCode && candidate.version === app.version,
     '新 APK 标识、版本名或构建号与源码不一致。');
   check(candidate.cert, '新 APK 缺少签名指纹。');
   if (previous) {
-    check(previous.id === candidate.id && previous.cert === candidate.cert &&
-      validVersionCode(previous.code) && validVersionCode(candidate.code) && previous.code < candidate.code,
+    check(validApkMetadata(previous) && previous.cert,
+      '不可直接覆盖升级，旧 APK 缺少有效的包名、版本名、构建号或签名指纹。不要卸载旧版。');
+    check(previous.id === candidate.id && previous.cert === candidate.cert && previous.code < candidate.code,
       '不可直接覆盖升级，请检查包名、同签名及递增构建号。不要卸载旧版。');
     check(candidate.cert === previewCert, '预览包未使用 3.0 以来的模板证书。');
   } else {
@@ -70,12 +85,34 @@ function checkIOS(app, directory, expectedTeam) {
   check(/^[A-Z0-9]{10}$/.test(expectedTeam || ''), '请设置期望的 Apple 团队标识。');
   command('codesign', ['--verify','--deep','--strict',bundle]);
   const info = JSON.parse(command('plutil', ['-convert','json','-o','-',join(bundle,'Info.plist')]));
-  check(info.CFBundleIdentifier === appId && info.CFBundleShortVersionString === app.version &&
-    info.CFBundleVersion === app.ios.buildNumber && info.CFBundleSupportedPlatforms?.includes('iPhoneOS'), 'iOS 包版本、标识或平台不匹配。');
+  checkIOSInfo(app, info);
   const xml = command('codesign', ['-d','--entitlements',':-',bundle]);
   const dict = JSON.parse(execFileSync('plutil',['-convert','json','-o','-','-'],{input:xml,encoding:'utf8',stdio:['pipe','pipe','pipe']}));
-  check(dict['com.apple.developer.team-identifier'] === expectedTeam && dict['get-task-allow'] !== true &&
-    dict['application-identifier']?.endsWith('.' + appId), 'iOS 签名团队、调试权限或应用标识异常。');
+  checkIOSEntitlements(dict, expectedTeam);
+}
+
+/**
+ * @param {{version?: string, ios?: {buildNumber?: string}}} app
+ * @param {Record<string, unknown> | null} info
+ */
+export function checkIOSInfo(app, info) {
+  check(info?.CFBundleIdentifier === appId &&
+    hasText(info.CFBundleShortVersionString) && info.CFBundleShortVersionString === app?.version &&
+    hasText(info.CFBundleVersion) && info.CFBundleVersion === app.ios?.buildNumber &&
+    Array.isArray(info.CFBundleSupportedPlatforms) && info.CFBundleSupportedPlatforms.includes('iPhoneOS'),
+    'iOS 包版本、标识或平台不匹配。');
+}
+
+/**
+ * @param {Record<string, unknown> | null} dict
+ * @param {string} expectedTeam
+ */
+export function checkIOSEntitlements(dict, expectedTeam) {
+  const identifier = dict?.['application-identifier'];
+  const prefix = typeof identifier === 'string' ? identifier.split('.')[0] : '';
+  check(dict && dict['com.apple.developer.team-identifier'] === expectedTeam && dict['get-task-allow'] !== true &&
+    /^\S+$/.test(prefix) && identifier === prefix + '.' + appId,
+    'iOS 签名团队、调试权限或应用标识异常。');
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {

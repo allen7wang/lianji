@@ -1,7 +1,7 @@
 import { withWriteTransaction } from './write-transaction';
 import type { SQLiteDatabase } from 'expo-sqlite';
 import { canonicalExerciseId, catalogExercises, starterExercises, starterPlans } from './builtin-exercises';
-import { isScheduleDay, type ScheduledTraining } from './training-schedule';
+import { isScheduleDay, workoutScheduleDay, type ScheduledTraining } from './training-schedule';
 import { localDayKey } from './training-progress';
 import { defaultDeviceSettings, defaultPreferences, type DeviceSettings, type Preferences } from './types';
 
@@ -118,9 +118,9 @@ export async function moveScheduledTraining(db: SQLiteDatabase, entry: Scheduled
     }
     const logged = await tx.getAllAsync<{ startedAt: string }>(`
       SELECT w.startedAt FROM workouts w WHERE w.planId = ? AND (w.endedAt IS NULL OR
-        EXISTS (SELECT 1 FROM workout_sets s WHERE s.workoutId = w.id AND s.completed = 1))
+        EXISTS (SELECT 1 FROM workout_sets s WHERE s.workoutId = w.id AND s.completed = 1 AND s.reps > 0))
     `, entry.planId);
-    if (logged.some(w => [entry.day, target].includes(localDayKey(new Date(w.startedAt))))) {
+    if (logged.some(w => [entry.day, target].includes(workoutScheduleDay(w.startedAt)))) {
       throw new Error('原日期或目标日期已有这项计划的训练记录，无法改期。');
     }
     const result = await tx.runAsync('UPDATE training_schedule SET day = ? WHERE day = ? AND planId = ?', target, entry.day, entry.planId);
@@ -150,17 +150,43 @@ async function columnNames(db: SQLiteDatabase, table: string) {
   return new Set((await db.getAllAsync<{ name: string }>(`PRAGMA table_info(${table})`)).map(column => column.name));
 }
 
-/** Points every stored built-in exercise at its shared ID and merges same-name duplicates. */
+async function ensureTargetColumns(db: SQLiteDatabase) {
+  for (const table of ['plan_items', 'workout_sets']) {
+    const columns = await columnNames(db, table);
+    if (!columns.has('unit')) await db.execAsync(`ALTER TABLE ${table} ADD COLUMN unit TEXT NOT NULL DEFAULT 'reps'`);
+    if (!columns.has('restSeconds')) await db.execAsync(`ALTER TABLE ${table} ADD COLUMN restSeconds INTEGER NOT NULL DEFAULT 90`);
+  }
+}
+
+/** Merge built-in aliases only when the shared ID is free or already names that built-in. */
 export async function normalizeStoredExercises(db: SQLiteDatabase) {
   const stored = await db.getAllAsync<{ id: string; name: string; isCustom: number }>('SELECT id, name, isCustom FROM exercises WHERE isCustom = 0');
   for (const exercise of stored) {
     const canonical = canonicalExerciseId(exercise);
     if (!canonical || canonical === exercise.id) continue;
+    // A legacy custom exercise may own this ID. Keep both rows and their original links.
+    if (await db.getFirstAsync('SELECT 1 FROM exercises WHERE id = ? AND (isCustom <> 0 OR name <> ?)', canonical, exercise.name)) continue;
     await db.runAsync('INSERT INTO exercises (id, name, muscle, equipment, isCustom) SELECT ?, name, muscle, equipment, 0 FROM exercises WHERE id = ? ON CONFLICT(id) DO NOTHING', canonical, exercise.id);
     await db.runAsync('UPDATE plan_items SET exerciseId = ? WHERE exerciseId = ?', canonical, exercise.id);
     await db.runAsync('UPDATE workout_sets SET exerciseId = ? WHERE exerciseId = ?', canonical, exercise.id);
     await db.runAsync('DELETE FROM exercises WHERE id = ?', exercise.id);
   }
+}
+
+export async function fillExerciseLibrary(db: SQLiteDatabase, scope: 'catalog' | 'all') {
+  const rows = await db.getAllAsync<{ id: string; name: string; isCustom: number }>('SELECT id, name, isCustom FROM exercises');
+  const ids = new Set(rows.map(row => row.id));
+  const builtins = new Set(rows.filter(row => !row.isCustom).map(row => row.name));
+  const missing = catalogExercises.filter(e => !ids.has(e.id) && !builtins.has(e.name));
+  if (scope === 'all') {
+    // A restored starter may have been replaced by a custom namesake. Keep that choice.
+    const names = new Set(rows.map(row => row.name));
+    missing.push(...starterExercises.filter(e => !ids.has(e.id) && !names.has(e.name)));
+  }
+  if (!missing.length) return;
+  await db.runAsync(`INSERT INTO exercises (id, name, muscle, equipment, isCustom)
+    VALUES ${missing.map(() => '(?, ?, ?, ?, 0)').join(', ')} ON CONFLICT(id) DO NOTHING`,
+    ...missing.flatMap(e => [e.id, e.name, e.muscle, e.equipment]));
 }
 
 type Migration = (db: SQLiteDatabase) => Promise<void>;
@@ -218,11 +244,7 @@ const migrations: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_food_logged ON food_entries(loggedAt);
       CREATE INDEX IF NOT EXISTS idx_training_schedule_plan ON training_schedule(planId);
     `);
-    for (const table of ['plan_items', 'workout_sets']) {
-      const columns = await columnNames(db, table);
-      if (!columns.has('unit')) await db.execAsync(`ALTER TABLE ${table} ADD COLUMN unit TEXT NOT NULL DEFAULT 'reps'`);
-      if (!columns.has('restSeconds')) await db.execAsync(`ALTER TABLE ${table} ADD COLUMN restSeconds INTEGER NOT NULL DEFAULT 90`);
-    }
+    await ensureTargetColumns(db);
     const count = await db.getFirstAsync<{ count: number }>('SELECT COUNT(*) AS count FROM exercises');
     if (count?.count) return;
     for (const exercise of starterExercises) {
@@ -240,19 +262,21 @@ const migrations: Migration[] = [
   // 2 · Shared built-in exercise IDs (older installs generated random ones).
   normalizeStoredExercises,
   // 3 · Warm-up sets, RPE, settings and import snapshots.
-  async db => {
-    const columns = await columnNames(db, 'workout_sets');
-    if (!columns.has('kind')) await db.execAsync(`ALTER TABLE workout_sets ADD COLUMN kind TEXT NOT NULL DEFAULT 'working'`);
-    if (!columns.has('rpe')) await db.execAsync('ALTER TABLE workout_sets ADD COLUMN rpe REAL');
-    await db.execAsync(`
-      CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS backup_snapshots (
-        id TEXT PRIMARY KEY NOT NULL, createdAt TEXT NOT NULL, reason TEXT NOT NULL, payload TEXT NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_workout_sets_exercise ON workout_sets(exerciseId);
-    `);
-  },
+  ensureSchemaV3,
 ];
+
+async function ensureSchemaV3(db: SQLiteDatabase) {
+  const columns = await columnNames(db, 'workout_sets');
+  if (!columns.has('kind')) await db.execAsync(`ALTER TABLE workout_sets ADD COLUMN kind TEXT NOT NULL DEFAULT 'working'`);
+  if (!columns.has('rpe')) await db.execAsync('ALTER TABLE workout_sets ADD COLUMN rpe REAL');
+  await db.execAsync(`
+    CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS backup_snapshots (
+      id TEXT PRIMARY KEY NOT NULL, createdAt TEXT NOT NULL, reason TEXT NOT NULL, payload TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_workout_sets_exercise ON workout_sets(exerciseId);
+  `);
+}
 
 export const SCHEMA_VERSION = migrations.length;
 
@@ -266,11 +290,25 @@ export async function migrate(db: SQLiteDatabase) {
       await db.execAsync(`PRAGMA user_version = ${version + 1}`);
     });
   }
-  // The catalog can grow between releases; add any missing built-ins on every launch.
   await db.withTransactionAsync(async () => {
-    for (const exercise of catalogExercises) {
-      const existing = await db.getFirstAsync<{ id: string }>('SELECT id FROM exercises WHERE id = ? OR (name = ? AND isCustom = 0)', exercise.id, exercise.name);
-      if (!existing) await db.runAsync('INSERT INTO exercises VALUES (?, ?, ?, ?, 0)', exercise.id, exercise.name, exercise.muscle, exercise.equipment);
+    // A v3 marker can mask earlier columns or indexes. Only reuse additive DDL.
+    if (current === 3) {
+      const complete = await db.getFirstAsync(`
+        SELECT 1 WHERE
+          (SELECT COUNT(*) FROM pragma_table_info('plan_items') WHERE name IN ('unit', 'restSeconds')) = 2
+          AND (SELECT COUNT(*) FROM pragma_table_info('workout_sets') WHERE name IN ('unit', 'restSeconds', 'kind', 'rpe')) = 4
+          AND (SELECT COUNT(*) FROM sqlite_master WHERE name IN ('app_settings', 'backup_snapshots', 'idx_workout_sets_exercise')) = 3
+      `);
+      if (!complete) {
+        await ensureTargetColumns(db);
+        await ensureSchemaV3(db);
+      }
     }
+    // Older rows have no reliable original target. Never backfill from a mutable plan.
+    if (!(await columnNames(db, 'workout_sets')).has('targetReps')) {
+      await db.execAsync('ALTER TABLE workout_sets ADD COLUMN targetReps INTEGER');
+    }
+    // The catalog can grow between releases; add any missing built-ins on every launch.
+    await fillExerciseLibrary(db, 'catalog');
   });
 }
