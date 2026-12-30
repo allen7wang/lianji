@@ -51,8 +51,12 @@ type WorkoutTime = { day: string; ms: number; timestamp?: string };
 
 export function workoutTime(iso: string): WorkoutTime {
   // Use the local day boundary for ordering. Parsing a bare date would use midnight UTC.
-  if (isCalendarDay(iso)) return { day: iso, ms: Date.parse(iso + 'T00:00:00') };
-  const date = new Date(iso);
+  // Both branches are strings; the guard's false branch is not `never` here.
+  const dateOnly: boolean = isCalendarDay(iso);
+  if (dateOnly) return { day: iso, ms: Date.parse(iso + 'T00:00:00') };
+  // Some engines misread long fractions (e.g. .0001000000). Parse only
+  // milliseconds and keep the original digits for exact tie-breaking below.
+  const date = new Date(iso.replace(/(\.\d{3})\d+/, '$1'));
   return { day: localDayKey(date), ms: date.getTime(), timestamp: iso };
 }
 

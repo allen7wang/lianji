@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { createContext, createRef, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useSQLiteContext, type SQLiteDatabase } from 'expo-sqlite';
 import { exportBackup, importBackup, latestSnapshot, mergeBackup, undoLastImport, type BackupFile, type MergeSummary, type RestoreMode, type RestoreOptions, type SnapshotInfo } from './backup';
 import { fillExerciseLibrary, insertScheduledTraining, moveScheduledTraining, readDeviceSettings, readFavoritePlanIds, readPreferences, readTrainingSchedule, readWeeklyGoal, removeScheduledTraining, writeDeviceSettings, writePlanFavorite, writePreferences, writeWeeklyGoal } from './database';
@@ -95,7 +95,7 @@ const HistoryContext = createContext<HistoryState | null>(null);
 const ActiveContext = createContext<(ActiveState & {
   committedSets: WorkoutSet[];
   pendingDiscard: RefObject<PendingDiscard | null>;
-  noteInputRef: RefObject<NoteEdit | null>;
+  noteInputRef: RefObject<string | null>;
 }) | null>(null);
 const WellnessContext = createContext<WellnessState | null>(null);
 const ActionsContext = createContext<Actions | null>(null);
@@ -149,20 +149,21 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const [library, setLibrary] = useState<LibraryState>(initialLibrary);
   const [history, setHistory] = useState<HistoryState>({ workouts: [], sets: [] });
   const [active, setActive] = useState<Omit<ActiveState, 'pending'>>({ workout: null, sets: [] });
-  const [pendingSetWrites, setPendingSetWrites] = useState<Array<(set: WorkoutSet) => WorkoutSet>>([]);
+  const [pendingSetWrites, setPendingSetWrites] = useState<((set: WorkoutSet) => WorkoutSet)[]>([]);
   const [pendingNotes, setPendingNotes] = useState<NoteEdit[]>([]);
   const [pending, setPending] = useState<string | null>(null);
   const pendingDiscard = useRef<PendingDiscard | null>(null);
-  const noteInputRef = useRef<NoteEdit | null>(null);
+  // A finish callback may outlive its screen and even the active workout. Give all
+  // editors of this draft the same input, without reusing it for the next draft.
+  const noteInput = useMemo(() => ({ workoutId: active.workout?.id, text: createRef<string>() }), [active.workout?.id]);
+  const activeInput = useRef(noteInput);
+  useLayoutEffect(() => { activeInput.current = noteInput; }, [noteInput]);
   const [wellness, setWellness] = useState<WellnessState>({ bodyEntries: [], foodEntries: [] });
   // Library reads are versioned so a slow older read never overwrites a newer one.
   const libraryRequest = useRef(0);
   const historyRevision = useRef(0);
   const activeRevision = useRef(0);
   const healthEnabled = useRef(false);
-  useEffect(() => {
-    if (noteInputRef.current?.workoutId !== active.workout?.id) noteInputRef.current = null;
-  }, [active.workout?.id]);
   useEffect(() => { healthEnabled.current = library.deviceSettings.healthSync; }, [library.deviceSettings.healthSync]);
 
   const actions = useMemo<Actions>(() => {
@@ -175,10 +176,17 @@ export function DataProvider({ children }: { children: ReactNode }) {
       historyRevision.current++;
       setHistory(next);
     };
-    const reloadHistory = async () => publishHistory(await readHistory(db));
+    const reloadHistory = async () => {
+      // A plan refresh runs outside the workout queue. Its snapshot may predate
+      // a finish, including one whose own refresh failed and needs a retry.
+      const revision = historyRevision.current;
+      const next = await readHistory(db);
+      if (revision === historyRevision.current) publishHistory(next);
+    };
     const publishActive = (next: Omit<ActiveState, 'pending'>, { keepUnsavedNote = false } = {}) => {
       activeRevision.current++;
-      const inputWorkoutId = noteInputRef.current?.workoutId;
+      const input = activeInput.current;
+      const inputWorkoutId = input.text.current === null ? undefined : input.workoutId;
       setActive(current => {
         if (!keepUnsavedNote || !current.workout) return next;
         // A rejected checkbox write can reload before the note blurs. Keep its
@@ -334,8 +342,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
       applyWeight: (workoutId, exerciseId, weight) => activeWrite('正在应用建议…', () => applyWorkoutWeight(db, workoutId, exerciseId, weight)),
       updateWorkoutNote(workoutId, note) {
         // Order edits by input, even when an older screen blurs after resume.
-        const input = noteInputRef.current;
-        if (input?.workoutId === workoutId && input.note !== note) return Promise.resolve(false);
+        const input = activeInput.current;
+        if (input.workoutId === workoutId && input.text.current !== null && input.text.current !== note) return Promise.resolve(false);
         // A late blur from another workout must not displace a note awaiting its receipt.
         const edit = { workoutId, note };
         setPendingNotes(current => [edit, ...current.filter(item => item.workoutId !== workoutId)]);
@@ -394,6 +402,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       editFinishedWorkout: (workoutId, edit) => serial(null, async () => {
         // Publish the committed values in display order without a fallible second read.
         const saved = await editFinishedWorkout(db, workoutId, edit);
+        historyRevision.current++;
         setHistory(current => ({
           ...current,
           workouts: current.workouts.map(w => w.id === workoutId ? { ...w, name: saved.name, note: saved.note } : w),
@@ -402,6 +411,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       }),
       deleteWorkout: workoutId => serial(null, async () => {
         await removeWorkout(db, workoutId, 'finished');
+        historyRevision.current++;
         setHistory(current => ({
           ...current,
           workouts: current.workouts.filter(workout => workout.id !== workoutId),
@@ -471,10 +481,10 @@ export function DataProvider({ children }: { children: ReactNode }) {
     let sets = active.sets;
     for (const change of pendingSetWrites) sets = sets.map(change);
     const pendingNote = pendingNotes.find(item => item.workoutId === workout?.id);
-    return { ...active, sets, committedSets: active.sets, pending, pendingDiscard, noteInputRef, workout: workout && pendingNote
+    return { ...active, sets, committedSets: active.sets, pending, pendingDiscard, noteInputRef: noteInput.text, workout: workout && pendingNote
       ? { ...workout, note: pendingNote.note }
       : workout };
-  }, [active, pending, pendingNotes, pendingSetWrites]);
+  }, [active, noteInput, pending, pendingNotes, pendingSetWrites]);
 
   return <ActionsContext.Provider value={actions}>
     <LibraryContext.Provider value={library}>

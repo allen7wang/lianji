@@ -51,6 +51,7 @@ export function WorkoutTimerProvider({ children }: { children: ReactNode }) {
   const current = useRef<WorkoutTimer | null>(null);
   const owner = useRef(workout?.id);
   const request = useRef(0);
+  const countdown = useRef(0);
   const initialized = useRef(false);
   const writes = useRef(Promise.resolve());
 
@@ -60,7 +61,10 @@ export function WorkoutTimerProvider({ children }: { children: ReactNode }) {
     return () => { owner.current = undefined; };
   }, [workout?.id]);
 
-  const commit = useCallback((next: WorkoutTimer | null) => {
+  const commit = useCallback((next: WorkoutTimer | null, metadataOnly = false) => {
+    // A notification ID can arrive during the expiry read. It belongs to the
+    // same countdown, unlike a restart even with an identical deadline.
+    if (!metadataOnly) countdown.current++;
     const previous = current.current;
     initialized.current = true;
     current.current = next;
@@ -106,7 +110,9 @@ export function WorkoutTimerProvider({ children }: { children: ReactNode }) {
 
   // Buzz when the countdown ends while the app is open; the scheduled notification covers the background.
   useEffect(() => {
-    if (!ready || !timer || !hasTarget) return;
+    if (!ready || !timer || !hasTarget || current.current !== timer) return;
+    const generation = countdown.current;
+    const isCurrent = () => countdown.current === generation && owner.current === timer.workoutId;
     const remaining = timer.deadline - Date.now();
     if (remaining <= 0) return;
     // A suspended timeout can run after the app has already returned to the foreground.
@@ -116,7 +122,7 @@ export function WorkoutTimerProvider({ children }: { children: ReactNode }) {
     });
     const buzz = () => {
       if (expiredWhileAway) return;
-      if (current.current === timer && owner.current === timer.workoutId && AppState.currentState === 'active') {
+      if (isCurrent() && AppState.currentState === 'active') {
         haptic.success(settings.current.haptics);
       }
     };
@@ -136,11 +142,15 @@ export function WorkoutTimerProvider({ children }: { children: ReactNode }) {
             ? 'SELECT completed FROM workout_sets WHERE workoutId = ? AND id = ?'
             : 'SELECT MIN(completed) AS completed FROM workout_sets WHERE workoutId = ? AND exerciseId = ?',
           timer.workoutId, timer.restSetId ?? timer.exerciseId).catch(() => undefined);
-        // A failed read cannot distinguish a committed undo from a rollback.
+        const target = timer.kind === 'rest' ? 1 : 0;
+        const started = Date.now();
         let row = await readCompletion();
-        if (due && row === undefined) row = await readCompletion();
-        if (row === undefined || current.current !== timer || owner.current !== timer.workoutId) return;
-        if (row?.completed !== (timer.kind === 'rest' ? 1 : 0)) commit(null);
+        // COMMIT can land between an early SELECT and delivery of its old value.
+        // Recheck once while cancellation is still useful, not only at expiry.
+        const stale = !due && row?.completed === target && Date.now() > started && Date.now() < timer.deadline;
+        if (isCurrent() && (stale || (due && row === undefined))) row = await readCompletion();
+        if (row === undefined || !isCurrent()) return;
+        if (row?.completed !== target) commit(null);
         else if (due) expire();
       });
     };
@@ -158,7 +168,7 @@ export function WorkoutTimerProvider({ children }: { children: ReactNode }) {
     scheduleTimerNotification(seconds, copy.title, copy.body).then(notificationId => {
       if (!notificationId) return;
       // The user may have stopped or replaced this timer while scheduling.
-      if (settings.current.restNotifications && current.current === next && owner.current === next.workoutId) commit({ ...next, notificationId });
+      if (settings.current.restNotifications && current.current === next && owner.current === next.workoutId) commit({ ...next, notificationId }, true);
       else void cancelTimerNotification(notificationId);
     }).catch(() => {});
   }, [commit]);
@@ -167,7 +177,7 @@ export function WorkoutTimerProvider({ children }: { children: ReactNode }) {
     const active = current.current;
     if (!ready || !active) return;
     if (!deviceSettings.restNotifications && active.notificationId) {
-      commit({ ...active, notificationId: null });
+      commit({ ...active, notificationId: null }, true);
     }
   }, [ready, deviceSettings.restNotifications, timer, commit]);
 

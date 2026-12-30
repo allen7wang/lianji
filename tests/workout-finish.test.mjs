@@ -72,6 +72,31 @@ async function fixture(t) {
   return store;
 }
 
+// Fault injection is scoped to the test's main connection, never to the writer.
+// Node 22 lacks the native authorizer; intercept the fixture's SELECTs instead.
+const readFaults = new WeakMap();
+function failReads(sql, table, deny = () => true) {
+  if (typeof sql.setAuthorizer === 'function') {
+    sql.setAuthorizer(table == null ? null : (action, name) =>
+      action === constants.SQLITE_READ && name === table && deny() ? constants.SQLITE_DENY : constants.SQLITE_OK);
+  } else if (table == null) {
+    readFaults.delete(sql);
+  } else {
+    readFaults.set(sql, { table, deny });
+  }
+}
+
+function prepareRead(connection, query) {
+  const fault = readFaults.get(connection);
+  if (fault) {
+    // Only the unquoted FROM/JOIN names used by the fixture are relevant here.
+    for (const [, table] of query.matchAll(/\b(?:FROM|JOIN)\s+(\w+)/gi)) {
+      if (table === fault.table && fault.deny()) throw new Error(`Injected read failure: ${table}`);
+    }
+  }
+  return connection.prepare(query);
+}
+
 async function openStore(filename, interrupt) {
   const sql = new DatabaseSync(filename);
   let gate;
@@ -81,8 +106,8 @@ async function openStore(filename, interrupt) {
     return {
       closeAsync: async () => connection.close(),
       execAsync: async q => connection.exec(q),
-      getFirstAsync: async (q, ...args) => connection.prepare(q).get(...args) ?? null,
-      getAllAsync: async (q, ...args) => connection.prepare(q).all(...args),
+      getFirstAsync: async (q, ...args) => prepareRead(connection, q).get(...args) ?? null,
+      getAllAsync: async (q, ...args) => prepareRead(connection, q).all(...args),
       async runAsync(q, ...args) {
         if (/^UPDATE workout_sets SET/.test(q)) {
           attempts.edit++;
@@ -420,7 +445,7 @@ async function startNextPlank(page) {
   return next;
 }
 
-// The crash helper owns stdout. Run it before node:test can register and report any tests.
+// Keep the crash helper separate from the test run. Node 22 may still emit TAP on stdout.
 if (process.argv[2] === '--exit-at-finish') {
   await exitAtFinish();
 }
@@ -643,15 +668,13 @@ test('timer: a failed set read after deleting the last row cannot leave a remind
 
   // The delete runs on its own connection. Only the first main-connection set read can fail.
   let denied = false;
-  page.sql.setAuthorizer((action, table) => {
-    if (!denied && action === constants.SQLITE_READ && table === 'workout_sets') {
-      denied = true;
-      return constants.SQLITE_DENY;
-    }
-    return constants.SQLITE_OK;
+  failReads(page.sql, 'workout_sets', () => {
+    if (denied) return false;
+    denied = true;
+    return true;
   });
   await React.act(async () => { page.alerts.at(-1).buttons.find(b => b.text === '删除').onPress(); });
-  page.sql.setAuthorizer(null);
+  failReads(page.sql, null);
 
   const check = new DatabaseSync(page.sql.location(), { readOnly: true });
   try {
@@ -747,10 +770,9 @@ test('timer: a committed discard behind a pending set survives a failed main-con
   assert.deepEqual(page.state.countdown, savedRest);
 
   // Both writes use exclusive connections. Only a separate read after COMMIT can fail here.
-  page.sql.setAuthorizer((action, table) => action === constants.SQLITE_READ && table === 'workouts'
-    ? constants.SQLITE_DENY : constants.SQLITE_OK);
+  failReads(page.sql, 'workouts');
   await Promise.all([release(), atDeadline]);
-  page.sql.setAuthorizer(null);
+  failReads(page.sql, null);
   assert.equal(page.attempts.edit, 1);
   assert.deepEqual(await afterEdit, { ...original, reps: 9 });
   assert.equal(page.sql.prepare("SELECT count(*) AS n FROM workouts WHERE id = 'session'").get().n, 0);
@@ -1253,17 +1275,17 @@ for (const rollback of [false, true]) {
       assert.equal(page.read().completed, rollback ? 1 : 0); // Independent SQLite connection.
       assert.equal(page.state.active.committedSets.find(s => s.id === 'press').completed, 1);
       let denied = false;
-      page.sql.setAuthorizer((action, table) => {
-        if (denied || action !== constants.SQLITE_READ || table !== 'workout_sets') return constants.SQLITE_OK;
+      failReads(page.sql, 'workout_sets', () => {
+        if (denied) return false;
         denied = true;
-        return constants.SQLITE_DENY;
+        return true;
       });
       await tick(500);
       assert.ok(denied);
       atDeadline = { ended: page.visible().includes('休息结束，开始下一组'), set: (await page.stored())?.restSetId };
       await tick(500);
     } finally {
-      page.sql.setAuthorizer(null);
+      failReads(page.sql, null);
       await React.act(async () => { receipt.resolve(); });
     }
     await React.act(async () => { notification.resolve('late-row'); });
@@ -1326,7 +1348,7 @@ async function exitAtFinish() {
   await page.change('第 2 组次数', '9');
   // Capture the client's IDs before the crash, independently of the reopened database.
   const { active } = page.state;
-  writeSync(1, JSON.stringify({ id: active.workout.id, setIds: active.sets.map(s => s.id), note: page.controls.get('训练笔记').value }));
+  writeSync(3, JSON.stringify({ id: active.workout.id, setIds: active.sets.map(s => s.id), note: page.controls.get('训练笔记').value }));
   test.mock.timers.tick(30_000);
   await page.finish();
   assert.fail('Did not reach the finish commit');
@@ -1358,12 +1380,13 @@ for (const [phase, status] of [['before', 81], ['after', 82]]) {
     let request;
     const { db, sql, attempts } = await temporaryStore(t, filename => {
       const child = spawnSync(process.execPath, [import.meta.filename, '--exit-at-finish', phase, filename, String(start)], {
-        stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8', env: { TMPDIR: tmpdir() },
+        // Dedicated fd for the pre-crash snapshot; TAP is not part of the JSON protocol.
+        stdio: ['ignore', 'pipe', 'inherit', 'pipe'], encoding: 'utf8', env: { TMPDIR: tmpdir() },
       });
       assert.ifError(child.error);
       assert.equal(child.signal, null);
       assert.equal(child.status, status);
-      request = JSON.parse(child.stdout);
+      request = JSON.parse(child.output[3]);
     });
     const committed = phase === 'after';
     const { id, note } = request;
@@ -2340,12 +2363,8 @@ test('starting a plan after two failed history reads uses the committed bodyweig
 
   // Only the main connection reads history. The finish transaction still checks and commits the set.
   let denied = 0;
-  sql.setAuthorizer((action, table) => {
-    if (action !== constants.SQLITE_READ || table !== 'workout_sets') return constants.SQLITE_OK;
-    denied++;
-    return constants.SQLITE_DENY;
-  });
-  try { await page.finish(); } finally { sql.setAuthorizer(null); }
+  failReads(sql, 'workout_sets', () => { denied++; return true; });
+  try { await page.finish(); } finally { failReads(sql, null); }
   assert.equal(denied, 2);
   assert.equal(page.alerts.at(-1).title, '训练已结束');
   assert.match(page.alerts.at(-1).message, /刷新失败/);
@@ -3582,15 +3601,13 @@ test('a failed active read after finish cannot leave a stale editor that loses t
 
   // The finish transaction has its own connection. Fail only the first read on the main one.
   let denied = false;
-  sql.setAuthorizer((action, table) => {
-    if (!denied && action === constants.SQLITE_READ && table === 'workouts') {
-      denied = true;
-      return constants.SQLITE_DENY;
-    }
-    return constants.SQLITE_OK;
+  failReads(sql, 'workouts', () => {
+    if (denied) return false;
+    denied = true;
+    return true;
   });
   await page.finish();
-  sql.setAuthorizer(null);
+  failReads(sql, null);
   assert.ok(denied);
   const saved = read();
   assert.ok(saved.endedAt);
@@ -3836,8 +3853,7 @@ test('persistent read failure after finish retires the committed draft and repor
   const { db, sql, read } = await fixture(t);
   const page = await mount(t, db);
   await page.change('训练笔记', '已提交的笔记');
-  sql.setAuthorizer((action, table) => action === constants.SQLITE_READ && table === 'workouts'
-    ? constants.SQLITE_DENY : constants.SQLITE_OK);
+  failReads(sql, 'workouts');
   await page.finish();
   const saved = read();
   assert.ok(saved.endedAt);
@@ -3981,9 +3997,8 @@ test('finish with a lost receipt and an unfinished WAL read keeps the amended no
 // A lost receipt leaves the editor open only when the main connection also cannot verify it.
 async function finishWithoutReceipt(t, page, { db, sql }, rollback = false) {
   failFinishClose(t, db, rollback);
-  sql.setAuthorizer((action, table) => action === constants.SQLITE_READ && table === 'workouts'
-    ? constants.SQLITE_DENY : constants.SQLITE_OK);
-  try { await page.finish(); } finally { sql.setAuthorizer(null); }
+  failReads(sql, 'workouts');
+  try { await page.finish(); } finally { failReads(sql, null); }
   assert.equal(page.alerts.at(-1).title, '暂时无法确认是否已保存，请重试结束训练');
 }
 
@@ -4105,8 +4120,7 @@ test('two failed draft reads and unavailable history on retry compare against th
   assert.ok(saved.endedAt);
   await page.change('训练笔记', '回执丢失后追加');
   await page.blur('训练笔记');
-  sql.setAuthorizer((action, table) => action === constants.SQLITE_READ && table === 'workouts'
-    ? constants.SQLITE_DENY : constants.SQLITE_OK);
+  failReads(sql, 'workouts');
   await page.finish();
   assert.deepEqual(read(), saved);
   assert.equal(attempts.finish, 1);
@@ -5635,8 +5649,7 @@ for (const [mode, label] of [['merge', '合并（推荐）'], ['replace', '替�
     const commit = db.withExclusiveTransactionAsync;
     t.mock.method(db, 'withExclusiveTransactionAsync', async task => {
       await commit(task);
-      sql.setAuthorizer((action, table) => action === constants.SQLITE_READ && table === 'backup_snapshots'
-        ? constants.SQLITE_DENY : constants.SQLITE_OK);
+      failReads(sql, 'backup_snapshots');
     }, { times: 1 });
     const double = await submittedBy(second, second);
     // Probe the same read as readLibrary: the main connection cannot supply the committed snapshot.
@@ -5645,7 +5658,7 @@ for (const [mode, label] of [['merge', '合并（推荐）'], ['replace', '替�
     assert.equal(controls.get('身体记录').value, '1');
     const lateFirst = await submittedBy(first);
     const lateSecond = await submittedBy(second);
-    sql.setAuthorizer(null);
+    failReads(sql, null);
     const snapshots = sql.prepare('SELECT reason FROM backup_snapshots ORDER BY rowid').all().map(row => row.reason);
     assert.deepEqual({ ready, double, lateFirst, lateSecond, snapshots },
       { ready: [], double: [2], lateFirst: [], lateSecond: [], snapshots: [mode] });

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -63,7 +64,11 @@ try {
     const data = JSON.parse(e.data);
     if (data.id) {
       const p = pending.get(data.id);
-      if (p) { pending.delete(data.id); data.error ? p.reject(Error(JSON.stringify(data.error))) : p.resolve(data.result); }
+      if (p) {
+        pending.delete(data.id);
+        if (data.error) p.reject(Error(JSON.stringify(data.error)));
+        else p.resolve(data.result);
+      }
     } else if (data.method === 'Runtime.exceptionThrown') errors.push(data.params.exceptionDetails.text + ': ' + (data.params.exceptionDetails.exception?.description || ''));
   });
   send = (method, params = {}) => new Promise((resolve, reject) => {

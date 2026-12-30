@@ -84,12 +84,12 @@ function ActiveWorkout({ workout }: { workout: Workout }) {
   useLayoutEffect(() => {
     if (noteSaveFailed) failedBlur.current = null;
     const input = noteInputRef.current;
-    if (input?.workoutId === workout.id && input.note === workout.note && latestNote.current !== workout.note) {
-      latestNote.current = workout.note;
-      noteDirty.current = false;
+    if (input !== null && latestNote.current !== input) {
+      latestNote.current = input;
+      noteDirty.current = input !== workout.note;
       noteWrite.current = null;
       failedBlur.current = null;
-      setNote(workout.note);
+      setNote(input);
     }
   }, [noteInputRef, noteSaveFailed, workout]);
   const warnUnsavedNote = (failure: 'retry' | false) => {
@@ -290,12 +290,18 @@ function ActiveWorkout({ workout }: { workout: Workout }) {
           if (Array.from(editors.current.values()).some(editor => editor.hasDraft())) {
             return Alert.alert('训练组未保存', retry);
           }
-          const { savedNote, refreshFailed } = await actions.finishWorkout(workout.id, () => latestNote.current, preview, timer.onWorkoutFinished);
-          const noteMissing = savedNote !== undefined && savedNote !== latestNote.current.trim();
+          // Another screen can resume and amend the draft while these set saves
+          // wait. Use that same live input for both the write and its receipt.
+          const readNote = () => noteInputRef.current ?? latestNote.current;
+          const { savedNote, refreshFailed } = await actions.finishWorkout(workout.id, readNote, preview, timer.onWorkoutFinished);
+          const expected = readNote().trim();
+          const noteMissing = savedNote !== undefined && savedNote !== expected;
+          // The editor may already be gone by the time a late input is detected.
+          const unsaved = `\n\n未保存的内容：${expected || '（清空笔记）'}`;
           if (refreshFailed) return Alert.alert('训练已结束', noteMissing
-            ? '本次笔记未保存。训练记录刷新失败，请重新打开应用，在历史记录中选择「编辑训练记录」补写。'
+            ? '本次笔记未保存。训练记录刷新失败，请重新打开应用，在历史记录中选择「编辑训练记录」补写。' + unsaved
             : '训练记录刷新失败，请重新打开应用核对。');
-          if (noteMissing) return Alert.alert('训练已结束', '本次笔记未保存，请在历史记录中选择「编辑训练记录」补写。', [
+          if (noteMissing) return Alert.alert('训练已结束', '本次笔记未保存，请在历史记录中选择「编辑训练记录」补写。' + unsaved, [
             { text: '稍后处理', style: 'cancel' },
             { text: '查看记录', onPress: () => router.replace({ pathname: '/history/[id]', params: { id: workout.id } }) },
           ]);
@@ -405,7 +411,7 @@ function ActiveWorkout({ workout }: { workout: Workout }) {
           <Txt variant="title3">训练笔记</Txt>
           <TextInput multiline placeholder="今天的状态、动作感受…" placeholderTextColor={c.textFaint} value={note} editable={!busy}
             onChangeText={text => {
-              noteInputRef.current = { workoutId: workout.id, note: text };
+              noteInputRef.current = text;
               latestNote.current = text;
               noteDirty.current = true;
               setNote(text);
